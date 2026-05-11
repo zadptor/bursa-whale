@@ -1,22 +1,21 @@
 # AI Stock Trader
 
-A simulated stock trading platform featuring an AI agent that can execute trades on your behalf. Designed with a sleek, dark-themed UI and real-time market data visualization.
+A simulated stock trading platform featuring an AI agent that can execute trades on your behalf. Designed with a sleek, dark-themed UI and real-time market data visualization. This project connects to the **Futu OpenD API** to provide real-time data and synchronize live accounts, positions, and quotes.
 
 ## Features
 
-- **Real-Time Market Data Simulation:** Live chart visualization using Lightweight Charts.
+- **Real-Time Market Data Stream:** Backend connects to Futu OpenD API to stream live quotes and K-Line data via Server-Sent Events (SSE).
 - **Manual Trading:** Execute Buy and Sell market or limit orders.
-- **AI Agent Trading:** Powered by Google Gemini (or mock providers) with customizable system instructions (persona). The agent can interact with your portfolio and execute trades securely.
+- **AI Agent Trading:** Powered by Google Gemini (or mock providers) with customizable system instructions (persona). The agent is restricted to focus exclusively on MAYBANK stock.
+- **Live Sync & Portfolio Management:** Periodically syncs your cash balance and positions with your real Futu account. Order execution logs and transaction fees calculation included.
 - **Whale Watcher & Market News:** Simulated real-time market alerts and updates.
-- **Portfolio Management:** Real-time calculation of portfolio balance, holdings, and order logs.
 
 ## Tech Stack
 
 - **Frontend:** React 18, Vite, Tailwind CSS, TypeScript
+- **Backend:** Express.js, Futu OpenD TCP Client (Node.js `net` module), Server-Sent Events (SSE)
 - **UI Components:** Customized base components (Radix UI) styled with Tailwind.
 - **Charts:** Lightweight Charts by TradingView
-- **Icons:** Lucide React
-- **Animations:** Motion (Framer Motion)
 - **AI Integration:** `@google/genai` (Google Gemini API)
 
 ## Project Structure
@@ -48,6 +47,7 @@ A simulated stock trading platform featuring an AI agent that can execute trades
 
 - Node.js (v18 or higher recommended)
 - npm
+- **Futu OpenD** service running locally (default config expects `127.0.0.1:11111`)
 
 ### Installation
 

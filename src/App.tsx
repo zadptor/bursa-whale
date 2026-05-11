@@ -78,7 +78,7 @@ export default function App() {
 
   const [isAgentSettingsOpen, setIsAgentSettingsOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfig>({
-    persona: "You are a ruthless stock trader who analyzes momentum and executes trades quickly. Keep answers brief.",
+    persona: "You are an AI stock trader. You exclusively monitor and trade MAYBANK stock. If the user asks about any other stock, refuse to answer and remind them you only deal with MAYBANK. Keep answers brief.",
     provider: "gemini",
     allowBuy: true,
     allowSell: true

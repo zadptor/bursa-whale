@@ -13,7 +13,7 @@ export function useAgent(
   setOrderLogs: React.Dispatch<React.SetStateAction<any[]>>
 ) {
   const [chatHistory, setChatHistory] = useState<{role: string, text: string}[]>([
-    {role: "model", text: "Agent initialized. Ready to execute trades."}
+    {role: "model", text: "Agent initialized. I exclusively manage and monitor MAYBANK stock."}
   ]);
   const [chatInput, setChatInput] = useState("");
   const [isAgentTyping, setIsAgentTyping] = useState(false);
@@ -71,7 +71,17 @@ export function useAgent(
         };
 
         const getAccountFunc = { name: "getAccountStatus", description: "Gets the current available balance (RM) and portfolio holdings.", parameters: { type: Type.OBJECT, properties: {} } };
-        const getPriceFunc = { name: "getCurrentPrice", description: "Gets the current active stock price.", parameters: { type: Type.OBJECT, properties: {} } };
+        const getPriceFunc = { 
+          name: "getCurrentPrice", 
+          description: "Gets the current price for a specific stock symbol.", 
+          parameters: { 
+            type: Type.OBJECT, 
+            properties: {
+              symbol: { type: Type.STRING, description: "The stock symbol, e.g. MAYBANK.MY" }
+            },
+            required: ["symbol"]
+          } 
+        };
 
         const tools: any[] = [{ functionDeclarations: [getAccountFunc, getPriceFunc] }];
         if (agentConfig.allowBuy) tools[0].functionDeclarations.push(buyFunc);
@@ -96,7 +106,8 @@ export function useAgent(
             if (call.name === 'getAccountStatus') {
               aiText += `- Checked account. Balance: RM ${balance}. Portfolio Holdings: ${JSON.stringify(portfolio)}\n`;
             } else if (call.name === 'getCurrentPrice') {
-              aiText += `- Checked current price for ${activeSymbol}: RM ${price}\n`;
+              const args = call.args as any;
+              aiText += `- Checked current price for ${args.symbol}: RM ${price}\n`;
             } else if (call.name === 'buyStock' && agentConfig.allowBuy) {
               const args = call.args as any;
               aiText += `- Executing BUY: ${args.quantityLots} lots of ${args.symbol}...\n`;
