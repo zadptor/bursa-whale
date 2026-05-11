@@ -13,6 +13,37 @@ interface ChartProps {
   };
 }
 
+const calculateRSI = (data: MarketData[], period = 14) => {
+  if (data.length <= period) return [];
+
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let index = 1; index <= period; index += 1) {
+    const change = data[index].close - data[index - 1].close;
+    if (change >= 0) gainSum += change;
+    else lossSum -= change;
+  }
+
+  let averageGain = gainSum / period;
+  let averageLoss = lossSum / period;
+  const rsi = [];
+
+  for (let index = period; index < data.length; index += 1) {
+    if (index > period) {
+      const change = data[index].close - data[index - 1].close;
+      const gain = Math.max(change, 0);
+      const loss = Math.max(-change, 0);
+      averageGain = ((averageGain * (period - 1)) + gain) / period;
+      averageLoss = ((averageLoss * (period - 1)) + loss) / period;
+    }
+
+    const value = averageLoss === 0 ? 100 : 100 - (100 / (1 + averageGain / averageLoss));
+    rsi.push({ time: data[index].time, value });
+  }
+
+  return rsi;
+};
+
 export const Chart = (props: ChartProps) => {
   const {
     data,
@@ -120,21 +151,15 @@ export const Chart = (props: ChartProps) => {
 
     seriesRef.current.setData(data as any);
     
-    // Volume simulation based on data if not provided
     const volumeData = data.map(d => ({
       time: d.time,
-      value: (d as any).volume || Math.random() * 1000000,
+      value: d.volume || 0,
       color: d.close >= d.open ? "#2ea04333" : "#f8514933",
     }));
     volumeSeriesRef.current.setData(volumeData as any);
 
     if (showRSI) {
-      // Calculate dummy RSI
-      const rsiData = data.map((d, i) => ({
-        time: d.time,
-        value: 50 + Math.sin(i * 0.5) * 20 + (Math.random() - 0.5) * 10,
-      }));
-      rsiSeriesRef.current.setData(rsiData as any);
+      rsiSeriesRef.current.setData(calculateRSI(data) as any);
       chartRef.current?.priceScale("rsi").applyOptions({ visible: true });
     } else {
       chartRef.current?.priceScale("rsi").applyOptions({ visible: false });
@@ -149,7 +174,7 @@ export const Chart = (props: ChartProps) => {
       if (volumeSeriesRef.current) {
         volumeSeriesRef.current.update({
           time: lastUpdate.time,
-          value: (lastUpdate as any).volume || Math.random() * 1000000,
+          value: lastUpdate.volume || 0,
           color: lastUpdate.close >= lastUpdate.open ? "#2ea04333" : "#f8514933",
         } as any);
       }

@@ -9,7 +9,32 @@ export interface MarketData {
   high: number;
   low: number;
   close: number;
+  volume?: number;
   value?: number;
+}
+
+export interface StockQuote {
+  symbol: string;
+  code: string;
+  futuCode: string;
+  name: string;
+  currentPrice?: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  prevClose?: number;
+  volume?: number;
+  turnover?: number;
+  lotSize?: number;
+}
+
+export interface PortfolioPosition {
+  symbol: string;
+  code: string;
+  name: string;
+  quantity: number;
+  currentPrice: number;
+  marketValue: number;
 }
 
 export interface WhaleAlert {

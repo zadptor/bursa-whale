@@ -8,6 +8,7 @@ import { execFile } from "child_process";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const QOT_MARKET_MY = 61;
 
 // --- Futu OpenD Client Implementation ---
 const HEADER_SIZE = 44;
@@ -138,12 +139,14 @@ class FutuClient {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT || 3000);
+  const HOST = process.env.HOST || "localhost";
   app.use(express.json());
 
   const futu = new FutuClient(11111, "127.0.0.1");
   futu.connect();
   const accountSyncScript = path.join(__dirname, "scripts", "futu_account_sync.py");
+  const marketSyncScript = path.join(__dirname, "scripts", "futu_market_sync.py");
 
   // --- Real-Time SSE Broadcaster ---
   let clients: any[] = [];
@@ -157,7 +160,7 @@ async function startServer() {
       data.s2c.basicQotList.forEach((q: any) => {
         broadcast({
           type: "QUOTE",
-          symbol: `${q.security.code}.MY`,
+          symbol: `MY.${q.security.code}`,
           price: q.curPrice,
           high: q.highPrice,
           low: q.lowPrice,
@@ -180,25 +183,22 @@ async function startServer() {
   let isSyncingFutuAccount = false;
   let whaleAlerts: any[] = [];
   let orders: any[] = [];
-  let balance = 100000.00; // Mock initial balance: RM 100k
-  let portfolio: Record<string, number> = { "MAYBANK.MY": 500 };
+  let balance = 0;
+  let portfolio: Record<string, number> = {};
+  let positions: any[] = [];
+  let stockCache: any[] = [];
 
-  const BURSA_STOCKS = [
-    { symbol: "MAYBANK", code: "1155", name: "Malayan Banking Berhad" },
-    { symbol: "PBBANK", code: "1295", name: "Public Bank Berhad" },
-    { symbol: "CIMB", code: "1023", name: "CIMB Group Holdings Berhad" },
-    { symbol: "TENAGA", code: "5347", name: "Tenaga Nasional Berhad" },
-    { symbol: "IHH", code: "5225", name: "IHH Healthcare Berhad" },
-    { symbol: "PMETAL", code: "8869", name: "Press Metal Aluminium Holdings Berhad" },
-    { symbol: "CELCOMDIGI", code: "6947", name: "CelcomDigi Berhad" },
-    { symbol: "PCHEM", code: "5183", name: "Petronas Chemicals Group Berhad" },
-    { symbol: "HLBANK", code: "5819", name: "Hong Leong Bank Berhad" },
-    { symbol: "AXIATA", code: "6888", name: "Axiata Group Berhad" }
-  ];
+  const toFutuCode = (symbol: string) => {
+    if (!symbol) return "";
+    if (symbol.startsWith("MY.")) return symbol;
+    if (symbol.endsWith(".MY")) return `MY.${symbol.slice(0, -3)}`;
+    if (!symbol.includes(".")) return `MY.${symbol}`;
+    return symbol;
+  };
 
-  const runAccountSyncScript = () => {
+  const runPythonJson = (script: string, args: string[] = []) => {
     return new Promise<any>((resolve, reject) => {
-      execFile("python", [accountSyncScript], { timeout: 25000 }, (error, stdout, stderr) => {
+      execFile("python", [script, ...args], { timeout: 45000 }, (error, stdout, stderr) => {
         const jsonLine = stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
@@ -224,6 +224,89 @@ async function startServer() {
     });
   };
 
+  const runAccountSyncScript = () => runPythonJson(accountSyncScript);
+
+  const getStaticStocks = () => {
+    return new Promise<any[]>((resolve) => {
+      if (!futu.connected) {
+        resolve(stockCache);
+        return;
+      }
+
+      futu.getStaticInfo(QOT_MARKET_MY, (data) => {
+        if (data.s2c && data.s2c.staticInfoList) {
+          const stocks = data.s2c.staticInfoList
+            .map((s: any) => {
+              const code = String(s.basic?.security?.code || "");
+              const name = String(s.basic?.name || code);
+              return {
+                symbol: code,
+                code,
+                futuCode: `MY.${code}`,
+                name,
+              };
+            })
+            .filter((s: any) => s.code);
+          stockCache = stocks;
+          resolve(stocks);
+          return;
+        }
+        resolve(stockCache);
+      });
+    });
+  };
+
+  const getStockSnapshots = async (stocks: any[]) => {
+    if (stocks.length === 0) return [];
+    try {
+      const payload = await runPythonJson(marketSyncScript, ["snapshot", ...stocks.map((stock) => stock.futuCode)]);
+      const snapshots = new Map<string, any>((payload.data || []).map((item: any) => [item.futuCode, item]));
+      return stocks.map((stock) => ({
+        ...stock,
+        ...(snapshots.get(stock.futuCode) || {}),
+      }));
+    } catch (error: any) {
+      console.warn(`[MarketSync] Snapshot unavailable: ${error.message || String(error)}`);
+      return stocks;
+    }
+  };
+
+  const mergePositionStocks = (stocks: any[]) => {
+    const byCode = new Map(stocks.map((stock) => [stock.futuCode, stock]));
+    positions.forEach((position) => {
+      const existing = byCode.get(position.symbol) || {};
+      byCode.set(position.symbol, {
+        symbol: position.code,
+        code: position.code,
+        futuCode: position.symbol,
+        name: position.name || existing.name || position.symbol,
+        currentPrice: position.currentPrice || existing.currentPrice,
+        lotSize: existing.lotSize || 100,
+        ...existing,
+      });
+    });
+    return Array.from(byCode.values());
+  };
+
+  const currentPriceFallbackHistory = (symbol: string) => {
+    const position = positions.find((item) => item.symbol === symbol);
+    if (!position?.currentPrice) return null;
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      code: symbol,
+      timeframe: "D",
+      source: "account-position",
+      data: [{
+        time: today,
+        open: position.currentPrice,
+        high: position.currentPrice,
+        low: position.currentPrice,
+        close: position.currentPrice,
+        volume: 0,
+      }],
+    };
+  };
+
   const syncFutuAccount = async () => {
     if (isSyncingFutuAccount) return;
     isSyncingFutuAccount = true;
@@ -233,13 +316,20 @@ async function startServer() {
       futuAccID = payload.account.acc_id;
       balance = payload.funds.cash;
       portfolio = {};
+      positions = [];
 
       payload.positions.forEach((position: any) => {
         const rawCode = String(position.code || "");
-        const code = rawCode.includes(".") ? rawCode.split(".")[1] : rawCode;
-        const stock = BURSA_STOCKS.find(s => s.code === code);
-        const key = stock ? `${stock.symbol}.MY` : `${code}.MY`;
+        const key = toFutuCode(rawCode);
         portfolio[key] = position.qty;
+        positions.push({
+          symbol: key,
+          code: key.split(".")[1] || key,
+          name: position.name || key,
+          quantity: position.qty,
+          currentPrice: position.current_price,
+          marketValue: position.market_value || position.qty * position.current_price,
+        });
       });
 
       futuSyncStatus = {
@@ -266,8 +356,6 @@ async function startServer() {
   setTimeout(syncFutuAccount, 1000);
   setInterval(syncFutuAccount, 10000); // Sync every 10s
 
-  // 1. Whale Scanner Logic
-
   const calculateFees = (quantity: number, price: number) => {
     const totalValue = quantity * price;
     const commission = Math.max(3, totalValue * 0.0003); // RM 3 min or 0.03%
@@ -280,37 +368,18 @@ async function startServer() {
     };
   };
 
-  const startWhaleScanner = () => {
-    setInterval(() => {
-      // Mock Bursa Malaysia Scanning
-      const alert = {
-        id: `W-${Date.now()}`,
-        symbol: "MAYBANK.MY",
-        entity: "EPF (Employees Provident Fund)",
-        type: "FORM_29B_ACQUISITION",
-        volume: "1,500,000",
-        timestamp: new Date().toISOString()
-      };
-      whaleAlerts.unshift(alert);
-      if (whaleAlerts.length > 50) whaleAlerts.pop();
-      console.log(`[WhaleScanner] Detected activity for ${alert.symbol}`);
-      
-      // Push to clients via SSE if implemented
-    }, 30000);
-  };
-  startWhaleScanner();
-
   // Subscribe to real-time quotes if connected
-  setInterval(() => {
+  setInterval(async () => {
     if (futu.connected) {
-      const securities = BURSA_STOCKS.map(s => ({ market: 14, code: s.code }));
+      const stocks = await getStaticStocks();
+      const securities = stocks.map(s => ({ market: QOT_MARKET_MY, code: s.code }));
       futu.subscribe(securities, [1, 2]); // 1: Basic, 2: K-line
     }
   }, 30000);
 
   // --- API Routes ---
   app.get("/api/account", (req, res) => {
-    res.json({ balance, portfolio, futu: futuSyncStatus });
+    res.json({ balance, portfolio, positions, futu: futuSyncStatus });
   });
 
   app.get("/api/market-stream", (req, res) => {
@@ -380,22 +449,38 @@ async function startServer() {
     res.json(whaleAlerts);
   });
 
-  app.get("/api/stocks", (req, res) => {
-    if (futu.connected) {
-      futu.getStaticInfo(14, (data) => {
-        // Market_MY = 14
-        if (data.s2c && data.s2c.staticInfoList) {
-          res.json(data.s2c.staticInfoList.map((s: any) => ({
-            symbol: s.basic.name,
-            code: s.basic.security.code,
-            name: s.basic.name
-          })));
-        } else {
-          res.json(BURSA_STOCKS);
+  app.get("/api/stocks", async (req, res) => {
+    try {
+      const stocks = await getStaticStocks();
+      const stocksWithPrices = await getStockSnapshots(stocks);
+      const mergedStocks = mergePositionStocks(stocksWithPrices);
+      stockCache = mergedStocks;
+      res.json(mergedStocks);
+    } catch (error: any) {
+      res.status(503).json({ error: error.message || "Unable to retrieve Bursa stocks from OpenD" });
+    }
+  });
+
+  app.get("/api/history", async (req, res) => {
+    try {
+      const symbol = toFutuCode(String(req.query.symbol || ""));
+      const timeframe = String(req.query.timeframe || "D");
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing symbol" });
+      }
+      try {
+        const payload = await runPythonJson(marketSyncScript, ["history", symbol, "--timeframe", timeframe]);
+        res.json(payload);
+      } catch (error: any) {
+        const fallback = currentPriceFallbackHistory(symbol);
+        if (fallback) {
+          res.json(fallback);
+          return;
         }
-      });
-    } else {
-      res.json(BURSA_STOCKS);
+        throw error;
+      }
+    } catch (error: any) {
+      res.status(503).json({ error: error.message || "Unable to retrieve history from OpenD" });
     }
   });
 
@@ -422,8 +507,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running at http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`Server running at http://${HOST}:${PORT}`);
   });
 }
 

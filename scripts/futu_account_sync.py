@@ -183,6 +183,8 @@ def sync_portfolio(account):
                     "code": str(get_value(row, "code", "")),
                     "name": str(get_value(row, "stock_name", "")),
                     "qty": to_int(get_value(row, "qty", 0)),
+                    "current_price": to_float(get_value(row, "nominal_price", 0)),
+                    "market_value": to_float(get_value(row, "market_val", 0)),
                 })
 
         return {"funds": funds, "positions": positions}

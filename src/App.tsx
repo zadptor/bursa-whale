@@ -41,44 +41,64 @@ import { TradePanel } from "@/components/TradePanel";
 import { ConfirmOrderDialog } from "@/components/ConfirmOrderDialog";
 import { calculateFees } from "@/lib/tradeUtils";
 import { useAgent } from "@/hooks/useAgent";
-import { WhaleAlert, NewsItem, MarketData } from "./types";
+import { WhaleAlert, MarketData, StockQuote, PortfolioPosition } from "./types";
 
-const INITIAL_DATA: MarketData[] = [
-  { time: '2024-05-01', open: 10.20, high: 10.40, low: 10.15, close: 10.35 },
-  { time: '2024-05-02', open: 10.35, high: 10.55, low: 10.30, close: 10.45 },
-  { time: '2024-05-03', open: 10.45, high: 10.60, low: 10.40, close: 10.55 },
-  { time: '2024-05-04', open: 10.55, high: 10.50, low: 10.35, close: 10.40 },
-  { time: '2024-05-05', open: 10.40, high: 10.65, low: 10.40, close: 10.60 },
-  { time: '2024-05-06', open: 10.60, high: 10.75, low: 10.55, close: 10.70 },
-  { time: '2024-05-07', open: 10.70, high: 10.80, low: 10.65, close: 10.75 },
-];
+const latestRSI = (data: MarketData[], period = 14) => {
+  if (data.length <= period) return null;
+
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let index = 1; index <= period; index += 1) {
+    const change = data[index].close - data[index - 1].close;
+    if (change >= 0) gainSum += change;
+    else lossSum -= change;
+  }
+
+  let averageGain = gainSum / period;
+  let averageLoss = lossSum / period;
+  for (let index = period + 1; index < data.length; index += 1) {
+    const change = data[index].close - data[index - 1].close;
+    const gain = Math.max(change, 0);
+    const loss = Math.max(-change, 0);
+    averageGain = ((averageGain * (period - 1)) + gain) / period;
+    averageLoss = ((averageLoss * (period - 1)) + loss) / period;
+  }
+
+  return averageLoss === 0 ? 100 : 100 - (100 / (1 + averageGain / averageLoss));
+};
 
 export default function App() {
   const [whaleAlerts, setWhaleAlerts] = useState<WhaleAlert[]>([]);
-  const [news, setNews] = useState<NewsItem[]>([]);
-  const [activeSymbol, setActiveSymbol] = useState("MAYBANK.MY");
-  
-  // Deterministic hash for symbol-based UI variations
-  const symbolHash = activeSymbol.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+  const [activeSymbol, setActiveSymbol] = useState("");
 
-  const [activeTimeframe, setActiveTimeframe] = useState("5m");
+  const [activeTimeframe, setActiveTimeframe] = useState("D");
   const [showRSI, setShowRSI] = useState(true);
-  const [chartData, setChartData] = useState<MarketData[]>(INITIAL_DATA);
+  const [chartData, setChartData] = useState<MarketData[]>([]);
   const [lastChartUpdate, setLastChartUpdate] = useState<MarketData | undefined>(undefined);
-  const [stocks, setStocks] = useState<any[]>([]);
+  const [stocks, setStocks] = useState<StockQuote[]>([]);
   const [tradeType, setTradeType] = useState<"BUY" | "SELL">("BUY");
   const [quantity, setQuantity] = useState("1");
-  const [price, setPrice] = useState("9.880");
+  const [price, setPrice] = useState("");
   const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">("MARKET");
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [orderLogs, setOrderLogs] = useState<any[]>([]);
   const [balance, setBalance] = useState(0);
   const [portfolio, setPortfolio] = useState<Record<string, number>>({});
+  const [positions, setPositions] = useState<PortfolioPosition[]>([]);
   const [marketSearch, setMarketSearch] = useState("");
+  const selectedStock = stocks.find((stock) => stock.futuCode === activeSymbol);
+  const selectedPrice = selectedStock?.currentPrice || parseFloat(price) || 0;
+  const priceChange = selectedStock?.prevClose && selectedPrice
+    ? selectedPrice - selectedStock.prevClose
+    : 0;
+  const priceChangePercent = selectedStock?.prevClose && selectedPrice
+    ? (priceChange / selectedStock.prevClose) * 100
+    : 0;
+  const rsiValue = latestRSI(chartData);
 
   const [isAgentSettingsOpen, setIsAgentSettingsOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfig>({
-    persona: "You are an AI stock trader. You exclusively monitor and trade MAYBANK stock. If the user asks about any other stock, refuse to answer and remind them you only deal with MAYBANK. Keep answers brief.",
+    persona: "You are an AI stock trader for Bursa Malaysia. Use the currently selected stock and OpenD-synced market/account data. Keep answers brief.",
     provider: "gemini",
     allowBuy: true,
     allowSell: true
@@ -172,38 +192,30 @@ export default function App() {
   };
 
   useEffect(() => {
-    // Generate unique data for each symbol for visual feedback
-    const multiplier = (symbolHash % 40) / 10 + 0.5; // Scale the base data uniquely per symbol
-    
-    let baseData = INITIAL_DATA.map(d => ({
-      ...d,
-      open: parseFloat((d.open * multiplier).toFixed(3)),
-      high: parseFloat((d.high * multiplier).toFixed(3)),
-      low: parseFloat((d.low * multiplier).toFixed(3)),
-      close: parseFloat((d.close * multiplier).toFixed(3)),
-    }));
+    if (!activeSymbol) return;
 
-    // Add timeframe specific variations
-    if (activeTimeframe === "1m") {
-      baseData = baseData.map(d => ({ ...d, close: parseFloat((d.close * 1.002).toFixed(3)) }));
-    } else if (activeTimeframe === "15m") {
-      baseData = baseData.map(d => ({ ...d, open: parseFloat((d.open * 0.998).toFixed(3)), close: parseFloat((d.close * 0.998).toFixed(3)) }));
-    } else if (activeTimeframe === "1h") {
-      baseData = baseData.map(d => ({ ...d, high: parseFloat((d.high * 1.01).toFixed(3)) }));
-    } else if (activeTimeframe === "D") {
-      baseData = baseData.map(d => ({ ...d, close: parseFloat((d.close * 1.05).toFixed(3)) }));
-    } else if (activeTimeframe === "W") {
-      baseData = baseData.map(d => ({ ...d, close: parseFloat((d.close * 1.12).toFixed(3)) }));
-    } else if (activeTimeframe === "M") {
-      baseData = baseData.map(d => ({ ...d, close: parseFloat((d.close * 1.25).toFixed(3)) }));
-    }
+    const fetchHistory = async () => {
+      try {
+        const response = await fetch(`/api/history?symbol=${encodeURIComponent(activeSymbol)}&timeframe=${encodeURIComponent(activeTimeframe)}`);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "History request failed");
+        const candles = payload.data || [];
+        setChartData(candles);
+        setLastChartUpdate(undefined);
+        const currentPrice = candles[candles.length - 1]?.close || selectedStock?.currentPrice;
+        if (currentPrice) setPrice(currentPrice.toFixed(3));
+      } catch (error: any) {
+        setChartData([]);
+        setLastChartUpdate(undefined);
+        toast.error("Chart history unavailable", { description: error.message });
+      }
+    };
 
-    setChartData(baseData);
-    setLastChartUpdate(undefined);
-    
-    // Update the trade panel price to match the current chart price
-    const currentPrice = baseData[baseData.length - 1].close;
-    setPrice(currentPrice.toFixed(3));
+    fetchHistory();
+  }, [activeTimeframe, activeSymbol, selectedStock?.currentPrice]);
+
+  useEffect(() => {
+    if (!activeSymbol) return;
 
     // --- Real-Time Market Stream ---
     const eventSource = new EventSource('/api/market-stream');
@@ -247,16 +259,10 @@ export default function App() {
       }
     };
 
-    // Optional: Visual toast for context switch
-    toast.info(`Switched view to ${activeSymbol}`, {
-      description: `Synced with OpenD market data`,
-      duration: 2000,
-    });
-
     return () => {
       eventSource.close();
     };
-  }, [activeTimeframe, activeSymbol]);
+  }, [activeSymbol]);
 
   useEffect(() => {
     const fetchWhaleAlerts = async () => {
@@ -275,9 +281,16 @@ export default function App() {
       try {
         const response = await fetch('/api/stocks');
         const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Stock sync failed");
         setStocks(data);
+        if (!activeSymbol && data.length > 0) {
+          const firstPricedStock = data.find((stock: StockQuote) => stock.currentPrice && stock.currentPrice > 0) || data[0];
+          setActiveSymbol(firstPricedStock.futuCode);
+          if (firstPricedStock.currentPrice) setPrice(firstPricedStock.currentPrice.toFixed(3));
+        }
       } catch (error) {
         console.error('Failed to fetch stocks:', error);
+        toast.error("Stock Sync Failed", { description: "Could not retrieve Bursa stocks from OpenD" });
       }
     };
 
@@ -297,6 +310,7 @@ export default function App() {
         const data = await response.json();
         setBalance(data.balance);
         setPortfolio(data.portfolio);
+        setPositions(data.positions || []);
       } catch (error) {
         console.error('Failed to fetch account:', error);
         toast.error("Accounting Sync Failed", { description: "Could not retrieve balance" });
@@ -312,17 +326,11 @@ export default function App() {
     const orderInterval = setInterval(fetchOrders, 5000);
     const accountInterval = setInterval(fetchAccount, 10000);
 
-    // Simulate news updates
-    setNews([
-      { id: "n1", title: "EPF increases stake in Genting Malaysia", source: "The Star", time: "10m ago", sentiment: "POSITIVE" },
-      { id: "n2", title: "CPO prices trend higher amid supply concerns", source: "The Edge", time: "35m ago", sentiment: "POSITIVE" },
-      { id: "n3", title: "Tenaga Nasional announces Q1 results", source: "Bernama", time: "1h ago", sentiment: "NEUTRAL" },
-    ]);
-
     return () => {
       clearInterval(alertInterval);
       clearInterval(stockInterval);
       clearInterval(orderInterval);
+      clearInterval(accountInterval);
     };
   }, []);
 
@@ -405,21 +413,21 @@ export default function App() {
                   </div>
                   
                   <div className="px-2 py-1 text-[9px] font-bold text-[#8b949e] uppercase tracking-wider">Active Positions</div>
-                  {Object.entries(portfolio).filter(([_, qty]) => (qty as number) > 0).map(([symbol, qty]) => (
-                    <div key={symbol} className="p-3 bg-[#161b22] border border-[#30363d] rounded flex justify-between items-center group hover:border-[#8b949e] transition-colors cursor-pointer" onClick={() => setActiveSymbol(symbol)}>
+                  {positions.filter((position) => position.quantity > 0).map((position) => (
+                    <div key={position.symbol} className="p-3 bg-[#161b22] border border-[#30363d] rounded flex justify-between items-center group hover:border-[#8b949e] transition-colors cursor-pointer" onClick={() => setActiveSymbol(position.symbol)}>
                       <div>
-                        <div className="text-[11px] font-mono font-bold text-[#f0f6fc] group-hover:text-[#2ea043] transition-colors">{symbol}</div>
-                        <div className="text-[9px] text-[#8b949e]">{(qty as number).toLocaleString()} Units</div>
+                        <div className="text-[11px] font-mono font-bold text-[#f0f6fc] group-hover:text-[#2ea043] transition-colors">{position.name || position.symbol}</div>
+                        <div className="text-[9px] text-[#8b949e]">{position.code} · {position.quantity.toLocaleString()} Units</div>
                       </div>
                       <div className="text-right">
                         <div className="text-[10px] font-mono font-bold text-emerald-400">
-                          {symbol === activeSymbol ? `RM ${((qty as number) * parseFloat(price)).toLocaleString()}` : '--'}
+                          RM {(position.marketValue || position.quantity * position.currentPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                         </div>
                         <div className="text-[8px] text-[#8b949e] uppercase">EST Value</div>
                       </div>
                     </div>
                   ))}
-                  {Object.values(portfolio).every(q => q === 0) && (
+                  {positions.filter((position) => position.quantity > 0).length === 0 && (
                     <div className="p-8 text-center text-[#8b949e] text-[10px] italic bg-[#161b22]/30 rounded border border-dashed border-[#30363d]">
                       No active positions found in account
                     </div>
@@ -442,25 +450,31 @@ export default function App() {
               </div>
               <ScrollArea className="flex-1">
                 <div className="p-2 space-y-1">
-                  {stocks.filter(s => s.symbol.toLowerCase().includes(marketSearch.toLowerCase()) || s.name?.toLowerCase().includes(marketSearch.toLowerCase()) || s.code.includes(marketSearch)).map((stock) => (
+                  {stocks.filter(s => s.code.toLowerCase().includes(marketSearch.toLowerCase()) || s.name?.toLowerCase().includes(marketSearch.toLowerCase()) || s.futuCode.toLowerCase().includes(marketSearch.toLowerCase())).map((stock) => (
                     <div 
                       key={stock.code} 
-                      onClick={() => setActiveSymbol(`${stock.symbol}.MY`)}
-                      className={`p-3 border rounded transition-colors cursor-pointer group flex justify-between items-center ${activeSymbol.includes(stock.symbol) ? 'bg-[#161b22] border-[#2ea043]' : 'bg-[#161b22] border-[#30363d] hover:border-[#8b949e]'}`}
+                      onClick={() => {
+                        setActiveSymbol(stock.futuCode);
+                        if (stock.currentPrice) setPrice(stock.currentPrice.toFixed(3));
+                      }}
+                      className={`p-3 border rounded transition-colors cursor-pointer group flex justify-between items-center ${activeSymbol === stock.futuCode ? 'bg-[#161b22] border-[#2ea043]' : 'bg-[#161b22] border-[#30363d] hover:border-[#8b949e]'}`}
                     >
                       <div className="flex flex-col">
-                        <span className="text-[11px] font-mono font-bold text-[#f0f6fc] group-hover:text-[#2ea043]">{stock.symbol}</span>
+                        <span className="text-[11px] font-mono font-bold text-[#f0f6fc] group-hover:text-[#2ea043]">{stock.name}</span>
                         <div className="flex items-center gap-2">
                           <span className="text-[9px] text-[#8b949e]">{stock.code}</span>
-                          {(portfolio[`${stock.symbol}.MY`] || 0) > 0 && (
+                          {(portfolio[stock.futuCode] || 0) > 0 && (
                             <Badge className="h-3 text-[7px] bg-emerald-500/20 text-emerald-400 border-none px-1">
-                              {portfolio[`${stock.symbol}.MY`]} U ({(portfolio[`${stock.symbol}.MY`] as number) / 100} LOTS)
+                              {portfolio[stock.futuCode]} U ({(portfolio[stock.futuCode] as number) / (stock.lotSize || 100)} LOTS)
                             </Badge>
                           )}
                         </div>
                       </div>
                       <div className="text-right">
-                        <ArrowUpRight className="w-3 h-3 text-[#2ea043] opacity-0 group-hover:opacity-100 transition-opacity" />
+                        <div className="text-[11px] font-mono text-[#f0f6fc]">
+                          {stock.currentPrice ? `RM ${stock.currentPrice.toFixed(3)}` : "--"}
+                        </div>
+                        <ArrowUpRight className="w-3 h-3 text-[#2ea043] opacity-0 group-hover:opacity-100 transition-opacity ml-auto mt-1" />
                       </div>
                     </div>
                   ))}
@@ -482,14 +496,15 @@ export default function App() {
           {/* Chart Header */}
           <div className="h-14 border-b border-[#30363d] px-6 flex items-center justify-between shrink-0">
             <div className="flex items-baseline gap-4">
-              <h1 className="text-lg font-bold text-[#f0f6fc] tracking-tight">{activeSymbol}</h1>
-              <span className="text-xl font-mono font-bold text-[#2ea043]">{parseFloat(price).toFixed(3)}</span>
+              <h1 className="text-lg font-bold text-[#f0f6fc] tracking-tight">{selectedStock?.name || activeSymbol || "No stock selected"}</h1>
+              {activeSymbol && <span className="text-[10px] font-mono text-[#8b949e]">{activeSymbol}</span>}
+              <span className="text-xl font-mono font-bold text-[#2ea043]">{selectedPrice ? selectedPrice.toFixed(3) : "--"}</span>
               <Badge variant="outline" className="text-[10px] font-mono text-[#2ea043] bg-[#2ea04311] border-[#2ea04333] px-2 py-0.5">
-                +{((symbolHash % 10) / 100).toFixed(2)} ({((symbolHash % 15) / 10).toFixed(2)}%)
+                {priceChange >= 0 ? "+" : ""}{priceChange.toFixed(3)} ({priceChangePercent.toFixed(2)}%)
               </Badge>
             </div>
             <div className="flex gap-1.5">
-              {['1m', '5m', '15m', '1h', 'D', 'W', 'M'].map((tf) => (
+              {['1m', '5m', '15m', '1h', 'D', 'W', 'M', 'Y'].map((tf) => (
                 <button 
                   key={tf}
                   onClick={() => setActiveTimeframe(tf)}
@@ -512,7 +527,7 @@ export default function App() {
                  RSI (14) {showRSI ? <Activity className="w-2 h-2 text-[#2ea043]" /> : <Search className="w-2 h-2 text-[#8b949e]" />}
                </div>
                <div className={`text-xs font-mono font-bold ${showRSI ? 'text-[#2ea043]' : 'text-[#8b949e]'}`}>
-                 {showRSI ? '62.45' : 'OFF'}
+                 {showRSI ? (rsiValue === null ? '--' : rsiValue.toFixed(2)) : 'OFF'}
                </div>
              </div>
           </div>
@@ -535,7 +550,6 @@ export default function App() {
                       {log.quantity} {log.symbol} @ {log.price}
                     </div>
                   ))}
-                  <div className="text-[#8b949e] flex gap-2"><span className="text-[#8b949e]/50">[{new Date().toLocaleTimeString()}]</span> ANALYZING WHALE DATA: EPF VOLUME SPIKE DETECTED</div>
                 </div>
               </ScrollArea>
             </div>
