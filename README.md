@@ -47,7 +47,9 @@ A simulated stock trading platform featuring an AI agent that can execute trades
 
 - Node.js (v18 or higher recommended)
 - npm
-- **Futu OpenD** service running locally (default config expects `127.0.0.1:11111`)
+- Python 3
+- `futu-api` Python package
+- **Futu OpenD** running locally and logged in. The default config expects `127.0.0.1:11111`.
 
 ### Installation
 
@@ -57,23 +59,54 @@ A simulated stock trading platform featuring an AI agent that can execute trades
    npm install
    ```
 
-2. Set up environment variables:
+2. Install the Futu Python SDK used by account sync:
+
+   ```bash
+   pip install futu-api
+   ```
+
+3. Set up environment variables:
 
    Ensure your AI Studio environment has the Gemini API Key, or create a `.env` file locally:
 
    ```env
    GEMINI_API_KEY=your_gemini_api_key_here
+   FUTU_OPEND_HOST=127.0.0.1
+   FUTU_OPEND_PORT=11111
+   ```
+
+   Optional account-sync overrides:
+
+   ```env
+   FUTU_ACC_ID=your_preferred_account_id
+   FUTU_SECURITY_FIRM=FUTUMY
    ```
 
 ### Running the Application
 
-To run the application in development mode (starts both the Express server and Vite frontend):
+1. Start Futu OpenD and confirm it is listening on `127.0.0.1:11111`.
+
+2. Run the application in development mode. This starts both the Express API server and Vite frontend:
 
 ```bash
 npm run dev
 ```
 
+On Windows PowerShell, if `npm` is blocked by the execution policy, use:
+
+```powershell
+npm.cmd run dev
+```
+
 The application will be accessible at `http://localhost:3000`.
+
+To verify OpenD account sync, open:
+
+```text
+http://localhost:3000/api/account
+```
+
+The response should include `futu.accountFound: true` and `futu.lastError: null`.
 
 ### Building for Production
 
@@ -82,6 +115,13 @@ To build the frontend application and serve it statically via the Express server
 ```bash
 npm run build
 npm start
+```
+
+On Windows PowerShell:
+
+```powershell
+npm.cmd run build
+npm.cmd start
 ```
 
 ## Naming Conventions and Best Practices
