@@ -4,6 +4,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import net from "net";
 import crypto from "crypto";
+import { execFile } from "child_process";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +16,7 @@ class FutuClient {
   private serialNo = 0;
   private callbacks = new Map<number, (data: any) => void>();
   private pushHandlers = new Map<number, (data: any) => void>();
+  private receiveBuffer = Buffer.alloc(0);
   public connected = false;
 
   constructor(private port: number, private host: string) {}
@@ -99,15 +101,16 @@ class FutuClient {
   }
 
   private handleData(data: Buffer) {
+    this.receiveBuffer = Buffer.concat([this.receiveBuffer, data]);
     let offset = 0;
-    while (offset < data.length) {
-      if (data.length - offset < HEADER_SIZE) break;
-      const protoID = data.readUInt32LE(offset + 2);
-      const serial = data.readUInt32LE(offset + 8);
-      const bodyLen = data.readUInt32LE(offset + 12);
+    while (offset < this.receiveBuffer.length) {
+      if (this.receiveBuffer.length - offset < HEADER_SIZE) break;
+      const protoID = this.receiveBuffer.readUInt32LE(offset + 2);
+      const serial = this.receiveBuffer.readUInt32LE(offset + 8);
+      const bodyLen = this.receiveBuffer.readUInt32LE(offset + 12);
       
-      if (data.length - offset < HEADER_SIZE + bodyLen) break;
-      const bodyStr = data.slice(offset + HEADER_SIZE, offset + HEADER_SIZE + bodyLen).toString();
+      if (this.receiveBuffer.length - offset < HEADER_SIZE + bodyLen) break;
+      const bodyStr = this.receiveBuffer.slice(offset + HEADER_SIZE, offset + HEADER_SIZE + bodyLen).toString();
       
       try {
         const response = JSON.parse(bodyStr);
@@ -129,6 +132,7 @@ class FutuClient {
       }
       offset += HEADER_SIZE + bodyLen;
     }
+    this.receiveBuffer = this.receiveBuffer.slice(offset);
   }
 }
 
@@ -139,6 +143,7 @@ async function startServer() {
 
   const futu = new FutuClient(11111, "127.0.0.1");
   futu.connect();
+  const accountSyncScript = path.join(__dirname, "scripts", "futu_account_sync.py");
 
   // --- Real-Time SSE Broadcaster ---
   let clients: any[] = [];
@@ -165,6 +170,14 @@ async function startServer() {
 
   // --- Backend Logic Migration ---
   let futuAccID: string | null = null;
+  let futuSyncStatus = {
+    connected: false,
+    accountFound: false,
+    lastSyncAt: null as string | null,
+    lastError: null as string | null,
+    account: null as any,
+  };
+  let isSyncingFutuAccount = false;
   let whaleAlerts: any[] = [];
   let orders: any[] = [];
   let balance = 100000.00; // Mock initial balance: RM 100k
@@ -183,42 +196,74 @@ async function startServer() {
     { symbol: "AXIATA", code: "6888", name: "Axiata Group Berhad" }
   ];
 
-  const syncFutuAccount = () => {
-    if (!futu.connected) return;
+  const runAccountSyncScript = () => {
+    return new Promise<any>((resolve, reject) => {
+      execFile("python", [accountSyncScript], { timeout: 25000 }, (error, stdout, stderr) => {
+        const jsonLine = stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith("{") && line.endsWith("}"))
+          .pop();
 
-    if (!futuAccID) {
-      futu.getAccList((res) => {
-        if (res.s2c && res.s2c.accList && res.s2c.accList.length > 0) {
-          futuAccID = res.s2c.accList[0].accID;
-          console.log(`[FutuSync] Found account: ${futuAccID}`);
+        if (!jsonLine) {
+          reject(new Error(stderr.trim() || "Account sync returned no JSON"));
+          return;
+        }
+
+        try {
+          const payload = JSON.parse(jsonLine);
+          if (payload.error) {
+            reject(new Error(payload.error));
+            return;
+          }
+          resolve(payload);
+        } catch (parseError) {
+          reject(parseError);
         }
       });
-      return;
-    }
-
-    // Sync Balance
-    futu.getAccInfo(futuAccID, (res) => {
-      if (res.s2c && res.s2c.accInfoList && res.s2c.accInfoList.length > 0) {
-        const info = res.s2c.accInfoList[0];
-        balance = info.cash; // Use actual cash from Futu
-      }
-    });
-
-    // Sync Portfolio
-    futu.getPositions(futuAccID, (res) => {
-      if (res.s2c && res.s2c.positionList) {
-        const newPortfolio: Record<string, number> = {};
-        res.s2c.positionList.forEach((p: any) => {
-          // Map code back to symbol for frontend consistency
-          const stock = BURSA_STOCKS.find(s => s.code === p.security.code);
-          const key = stock ? `${stock.symbol}.MY` : `${p.security.code}.MY`;
-          newPortfolio[key] = p.qty;
-        });
-        portfolio = newPortfolio;
-      }
     });
   };
 
+  const syncFutuAccount = async () => {
+    if (isSyncingFutuAccount) return;
+    isSyncingFutuAccount = true;
+    futuSyncStatus.connected = futu.connected;
+    try {
+      const payload = await runAccountSyncScript();
+      futuAccID = payload.account.acc_id;
+      balance = payload.funds.cash;
+      portfolio = {};
+
+      payload.positions.forEach((position: any) => {
+        const rawCode = String(position.code || "");
+        const code = rawCode.includes(".") ? rawCode.split(".")[1] : rawCode;
+        const stock = BURSA_STOCKS.find(s => s.code === code);
+        const key = stock ? `${stock.symbol}.MY` : `${code}.MY`;
+        portfolio[key] = position.qty;
+      });
+
+      futuSyncStatus = {
+        connected: futu.connected,
+        accountFound: true,
+        lastSyncAt: new Date().toISOString(),
+        lastError: null,
+        account: payload.account,
+      };
+      console.log(`[FutuSync] Synced account ${futuAccID}`);
+    } catch (error: any) {
+      futuSyncStatus = {
+        ...futuSyncStatus,
+        connected: futu.connected,
+        accountFound: false,
+        lastError: error.message || String(error),
+      };
+      console.warn(`[FutuSync] Account sync failed: ${futuSyncStatus.lastError}`);
+    } finally {
+      isSyncingFutuAccount = false;
+    }
+  };
+
+  setTimeout(syncFutuAccount, 1000);
   setInterval(syncFutuAccount, 10000); // Sync every 10s
 
   // 1. Whale Scanner Logic
@@ -265,7 +310,7 @@ async function startServer() {
 
   // --- API Routes ---
   app.get("/api/account", (req, res) => {
-    res.json({ balance, portfolio });
+    res.json({ balance, portfolio, futu: futuSyncStatus });
   });
 
   app.get("/api/market-stream", (req, res) => {
