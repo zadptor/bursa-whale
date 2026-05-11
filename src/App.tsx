@@ -19,13 +19,13 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { Chart } from "@/components/Chart";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
+import { Badge } from "@/components/ui/Badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/Tabs";
+import { ScrollArea } from "@/components/ui/ScrollArea";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import { Separator } from "@/components/ui/Separator";
 import { Toaster, toast } from "sonner";
 import { 
   Dialog,
@@ -34,7 +34,13 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
+} from "@/components/ui/Dialog";
+import { AgentSettingsDialog, AgentConfig } from "@/components/AgentSettingsDialog";
+import { AgentPanel } from "@/components/AgentPanel";
+import { TradePanel } from "@/components/TradePanel";
+import { ConfirmOrderDialog } from "@/components/ConfirmOrderDialog";
+import { calculateFees } from "@/lib/tradeUtils";
+import { useAgent } from "@/hooks/useAgent";
 import { WhaleAlert, NewsItem, MarketData } from "./types";
 
 const INITIAL_DATA: MarketData[] = [
@@ -71,164 +77,32 @@ export default function App() {
   const [marketSearch, setMarketSearch] = useState("");
 
   const [isAgentSettingsOpen, setIsAgentSettingsOpen] = useState(false);
-  const [agentConfig, setAgentConfig] = useState({
+  const [agentConfig, setAgentConfig] = useState<AgentConfig>({
     persona: "You are a ruthless stock trader who analyzes momentum and executes trades quickly. Keep answers brief.",
     provider: "gemini",
     allowBuy: true,
     allowSell: true
   });
-  const [chatHistory, setChatHistory] = useState<{role: string, text: string}[]>([
-    {role: "model", text: "Agent initialized. Ready to execute trades."}
-  ]);
-  const [chatInput, setChatInput] = useState("");
-  const [isAgentTyping, setIsAgentTyping] = useState(false);
-  const chatScrollRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-  }, [chatHistory, isAgentTyping]);
+  const {
+    chatHistory,
+    chatInput,
+    setChatInput,
+    isAgentTyping,
+    chatScrollRef,
+    handleAgentSubmit
+  } = useAgent(
+    agentConfig,
+    balance,
+    portfolio,
+    activeSymbol,
+    price,
+    setBalance,
+    setPortfolio,
+    setOrderLogs
+  );
 
-  const handleAgentSubmit = async () => {
-    if (!chatInput.trim() || isAgentTyping) return;
-    const prompt = chatInput.trim();
-    setChatInput("");
-    setChatHistory(prev => [...prev, {role: 'user', text: prompt}]);
-    setIsAgentTyping(true);
-
-    try {
-      if (agentConfig.provider === 'gemini') {
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-        
-        const buyFunc = {
-          name: "buyStock",
-          description: "Buys a specified quantity of a stock symbol at market price.",
-          parameters: {
-            type: Type.OBJECT,
-            properties: {
-              symbol: { type: Type.STRING, description: "The stock symbol, e.g. MAYBANK.MY" },
-              quantityLots: { type: Type.INTEGER, description: "The quantity in lots to buy (1 lot = 100 units)" }
-            },
-            required: ["symbol", "quantityLots"]
-          }
-        };
-
-        const sellFunc = {
-          name: "sellStock",
-          description: "Sells a specified quantity of a stock symbol you currently hold.",
-          parameters: {
-            type: Type.OBJECT,
-            properties: {
-              symbol: { type: Type.STRING, description: "The stock symbol, e.g. MAYBANK.MY" },
-              quantityLots: { type: Type.INTEGER, description: "The quantity in lots to sell (1 lot = 100 units)" }
-            },
-            required: ["symbol", "quantityLots"]
-          }
-        };
-
-        const executeTrade = async (type: string, symbol: string, qty: number) => {
-          return fetch('/api/order', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ symbol, type, quantity: qty * 100, price: parseFloat(price) })
-          }).then(res => res.json());
-        };
-
-        const getAccountFunc = { name: "getAccountStatus", description: "Gets the current available balance (RM) and portfolio holdings.", parameters: { type: Type.OBJECT, properties: {} } };
-        const getPriceFunc = { name: "getCurrentPrice", description: "Gets the current active stock price.", parameters: { type: Type.OBJECT, properties: {} } };
-
-        const tools: any[] = [{ functionDeclarations: [getAccountFunc, getPriceFunc] }];
-        if (agentConfig.allowBuy) tools[0].functionDeclarations.push(buyFunc);
-        if (agentConfig.allowSell) tools[0].functionDeclarations.push(sellFunc);
-
-        const formattedHistory = chatHistory.slice(1).map(msg => ({
-          role: msg.role === 'model' ? 'model' : 'user',
-          parts: [{text: msg.text}]
-        }));
-        formattedHistory.push({ role: 'user', parts: [{text: prompt}] });
-
-        const response = await ai.models.generateContent({
-          model: "gemini-3-flash-preview",
-          contents: formattedHistory,
-          config: { systemInstruction: agentConfig.persona, tools }
-        });
-
-        if (response.functionCalls && response.functionCalls.length > 0) {
-          let aiText = "EXECUTING ACTIONS:\n";
-          let tradesMade = false;
-
-          for (const call of response.functionCalls) {
-            if (call.name === 'getAccountStatus') {
-              aiText += `- Checked account. Balance: RM ${balance}. Portfolio Holdings: ${JSON.stringify(portfolio)}\n`;
-            } else if (call.name === 'getCurrentPrice') {
-              aiText += `- Checked current price for ${activeSymbol}: RM ${price}\n`;
-            } else if (call.name === 'buyStock' && agentConfig.allowBuy) {
-              const args = call.args as any;
-              aiText += `- Executing BUY: ${args.quantityLots} lots of ${args.symbol}...\n`;
-              tradesMade = true;
-              try {
-                const result = await executeTrade('BUY', args.symbol, args.quantityLots);
-                if(result.success) {
-                  aiText += `  ✅ BUY SUCCESS. Order ID: ${result.order.id}\n`;
-                  setOrderLogs(prev => [result.order, ...prev]);
-                  if (result.balance !== undefined) setBalance(result.balance);
-                  if (result.portfolio) setPortfolio(result.portfolio);
-                } else {
-                  aiText += `  ❌ BUY FAILED: ${result.error}\n`;
-                }
-              } catch (e: any) {
-                aiText += `  ❌ BUY ERROR: ${e.message}\n`;
-              }
-            } else if (call.name === 'sellStock' && agentConfig.allowSell) {
-              const args = call.args as any;
-              aiText += `- Executing SELL: ${args.quantityLots} lots of ${args.symbol}...\n`;
-              tradesMade = true;
-              try {
-                const result = await executeTrade('SELL', args.symbol, args.quantityLots);
-                if(result.success) {
-                  aiText += `  ✅ SELL SUCCESS. Order ID: ${result.order.id}\n`;
-                  setOrderLogs(prev => [result.order, ...prev]);
-                  if (result.balance !== undefined) setBalance(result.balance);
-                  if (result.portfolio) setPortfolio(result.portfolio);
-                } else {
-                  aiText += `  ❌ SELL FAILED: ${result.error}\n`;
-                }
-              } catch (e: any) {
-                aiText += `  ❌ SELL ERROR: ${e.message}\n`;
-              }
-            }
-          }
-          setChatHistory(prev => [...prev, {role: 'model', text: aiText.trim()}]);
-        } else {
-          setChatHistory(prev => [...prev, {role: 'model', text: response.text || "Empty response from agent."}]);
-        }
-      } else {
-        setChatHistory(prev => [...prev, {role: 'model', text: `Simulated response from ${agentConfig.provider}. This sandbox requires Gemini to execute actual server calls. Prompt: "${prompt}"`}]);
-      }
-    } catch (err: any) {
-      setChatHistory(prev => [...prev, {role: 'model', text: `API Error: ${err.message}`}]);
-    }
-    setIsAgentTyping(false);
-  };
-
-  const calculateFees = () => {
-    const qty = parseFloat(quantity) * 100;
-    const prc = parseFloat(price);
-    if (isNaN(qty) || isNaN(prc)) return { commission: 0, platform: 0, total: 0, value: 0 };
-    
-    const value = qty * prc;
-    const commission = Math.max(3, value * 0.0003);
-    const platform = Math.max(3, value * 0.0003);
-    return {
-      commission,
-      platform,
-      total: commission + platform,
-      value
-    };
-  };
-
-  const feesDetails = calculateFees();
+  const feesDetails = calculateFees(quantity, price);
 
   const validateOrder = () => {
     const qty = parseInt(quantity);
@@ -711,89 +585,17 @@ export default function App() {
             
             <TabsContent value="manual" className="flex-1 overflow-hidden data-[state=inactive]:hidden flex flex-col mt-0">
               <ScrollArea className="flex-1">
-                <div className="p-5 space-y-6">
-                  <div>
-                    <label className="text-[10px] text-[#8b949e] uppercase font-bold tracking-wider">Transaction</label>
-                    <div className="flex mt-2 bg-[#30363d] border border-[#30363d] rounded overflow-hidden p-0.5">
-                      <button 
-                        onClick={() => setTradeType("BUY")}
-                        className={`flex-1 py-1.5 text-[10px] font-bold rounded-sm transition-all ${tradeType === "BUY" ? "bg-[#2ea043] text-white shadow-inner shadow-black/20" : "bg-transparent text-[#8b949e] hover:text-white"}`}
-                      >
-                        BUY
-                      </button>
-                      <button 
-                        onClick={() => setTradeType("SELL")}
-                        className={`flex-1 py-1.5 text-[10px] font-bold rounded-sm transition-all ${tradeType === "SELL" ? "bg-[#f85149] text-white shadow-inner shadow-black/20" : "bg-transparent text-[#8b949e] hover:text-white"}`}
-                      >
-                        SELL
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-[10px] text-[#8b949e] uppercase font-bold">Quantity (Lots)</label>
-                      <div className="relative mt-1.5 focus-within:ring-1 focus-within:ring-[#2ea043] rounded">
-                        <Input 
-                          type="number" 
-                          value={quantity}
-                          min={1}
-                          onChange={(e) => setQuantity(e.target.value)}
-                          className="w-full bg-[#0d1117] border-[#30363d] rounded text-xs font-mono text-[#f0f6fc] focus-visible:ring-0 h-9"
-                        />
-                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[9px] text-[#8b949e] font-bold">
-                          = {(parseInt(quantity) || 0) * 100} U
-                        </span>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="text-[10px] text-[#8b949e] uppercase font-bold">Order Type</label>
-                      <div className="relative mt-1.5">
-                        <select 
-                          value={orderType}
-                          onChange={(e) => setOrderType(e.target.value as any)}
-                          className="w-full bg-[#0d1117] border border-[#30363d] rounded px-3 py-2 text-xs text-[#f0f6fc] outline-none focus:border-[#2ea043] transition-colors appearance-none"
-                        >
-                          <option value="MARKET">Market Order</option>
-                          <option value="LIMIT">Limit Order</option>
-                        </select>
-                        <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
-                          <ChevronRight className="w-3 h-3 text-[#8b949e] rotate-90" />
-                        </div>
-                      </div>
-                    </div>
-
-                    {orderType === 'LIMIT' && (
-                      <motion.div 
-                        initial={{ opacity: 0, y: -10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="space-y-1"
-                      >
-                        <label className="text-[10px] text-[#8b949e] uppercase font-bold">Limit Price (RM)</label>
-                        <Input 
-                          type="number" 
-                          step="0.001"
-                          value={price}
-                          onChange={(e) => setPrice(e.target.value)}
-                          className="w-full bg-[#0d1117] border-[#30363d] rounded text-xs font-mono text-[#f0f6fc] focus-visible:ring-[#2ea043] h-9"
-                        />
-                      </motion.div>
-                    )}
-
-                    <div className="pt-2 flex flex-col gap-2.5">
-                      <Button 
-                        onClick={triggerOrder}
-                        className={`w-full py-5 text-white rounded font-bold transition-all shadow-lg text-xs ${tradeType === 'BUY' ? 'bg-[#2ea043] hover:bg-[#3fb950] shadow-emerald-500/10' : 'bg-[#f85149] hover:bg-[#da3633] shadow-rose-500/10'}`}
-                      >
-                        PLACE {tradeType} ORDER
-                      </Button>
-                      <Button variant="outline" className="w-full py-4 border-[#30363d] bg-[#21262d] hover:bg-[#30363d] text-blue-400 rounded text-[9px] font-black uppercase tracking-widest transition-all">
-                        Execute Hedge Logic
-                      </Button>
-                    </div>
-                  </div>
-                </div>
+                <TradePanel
+                  tradeType={tradeType}
+                  setTradeType={setTradeType}
+                  quantity={quantity}
+                  setQuantity={setQuantity}
+                  orderType={orderType}
+                  setOrderType={setOrderType}
+                  price={price}
+                  setPrice={setPrice}
+                  triggerOrder={triggerOrder}
+                />
               </ScrollArea>
               
               {/* Bottom Section: Risk & Panic */}
@@ -818,46 +620,14 @@ export default function App() {
             </TabsContent>
 
             <TabsContent value="agent" className="flex-1 overflow-hidden data-[state=inactive]:hidden flex flex-col mt-0 bg-[#0d1117]">
-              <ScrollArea className="flex-1 p-4" ref={chatScrollRef}>
-                <div className="space-y-4">
-                  {chatHistory.map((msg, i) => (
-                    <div key={i} className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
-                      <div className={`max-w-[85%] rounded p-3 text-xs font-mono whitespace-pre-wrap ${msg.role === 'user' ? 'bg-[#2ea043] text-white' : 'bg-[#161b22] border border-[#30363d] text-[#c9d1d9]'}`}>
-                        {msg.text}
-                      </div>
-                    </div>
-                  ))}
-                  {isAgentTyping && (
-                    <div className="flex flex-col items-start">
-                      <div className="bg-[#161b22] border border-[#30363d] rounded p-3 text-xs flex gap-1">
-                        <span className="w-1.5 h-1.5 bg-[#8b949e] rounded-full animate-bounce"></span>
-                        <span className="w-1.5 h-1.5 bg-[#8b949e] rounded-full animate-bounce delay-75"></span>
-                        <span className="w-1.5 h-1.5 bg-[#8b949e] rounded-full animate-bounce delay-150"></span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </ScrollArea>
-              <div className="p-3 border-t border-[#30363d] bg-[#161b22] shrink-0">
-                <form 
-                  className="flex gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleAgentSubmit();
-                  }}
-                >
-                  <Input 
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    placeholder="Enter command... (e.g. buy 5 lots of MAYBANK.MY)"
-                    className="flex-1 bg-[#0d1117] border-[#30363d] rounded text-xs font-mono text-[#f0f6fc] focus-visible:ring-[#2ea043] h-9"
-                    disabled={isAgentTyping}
-                  />
-                  <Button type="submit" disabled={isAgentTyping} className="bg-[#ab7df8] hover:bg-[#c29bfb] text-black font-bold h-9">
-                    Send
-                  </Button>
-                </form>
-              </div>
+              <AgentPanel 
+                chatScrollRef={chatScrollRef}
+                chatHistory={chatHistory}
+                isAgentTyping={isAgentTyping}
+                chatInput={chatInput}
+                setChatInput={setChatInput}
+                handleAgentSubmit={handleAgentSubmit}
+              />
             </TabsContent>
           </Tabs>
         </aside>
@@ -881,101 +651,24 @@ export default function App() {
           <span className="text-[#f0f6fc]">RM {balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
         </div>
       </footer>
-      <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
-        <DialogContent className="bg-[#161b22] border-[#30363d] text-[#c9d1d9] sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-rose-400">
-              <AlertTriangle className="w-5 h-5" /> Confirm Significant Trade
-            </DialogTitle>
-            <DialogDescription className="text-[#8b949e]">
-              You are about to place a {tradeType.toLowerCase()} order for <span className="text-white font-bold">{feesDetails.value.toLocaleString()} RM</span>. 
-              Please verify the details below.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="bg-[#0d1117] rounded-md p-4 space-y-2 font-mono text-sm border border-[#30363d]">
-            <div className="flex justify-between">
-              <span className="text-[#8b949e]">Asset:</span>
-              <span>{activeSymbol}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#8b949e]">Quantity:</span>
-              <span>{(parseInt(quantity) || 0) * 100} Units</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#8b949e]">Est. Price:</span>
-              <span>RM {parseFloat(price).toFixed(3)}</span>
-            </div>
-            <Separator className="bg-[#30363d]" />
-            <div className="flex justify-between font-bold text-emerald-400">
-              <span>Total Estimated Flow:</span>
-              <span>RM {(feesDetails.value + feesDetails.total).toLocaleString()}</span>
-            </div>
-          </div>
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setIsConfirmOpen(false)} className="border-[#30363d] hover:bg-[#30363d]">
-              Cancel
-            </Button>
-            <Button onClick={handlePlaceOrder} className={tradeType === 'BUY' ? 'bg-[#2ea043] hover:bg-[#3fb950]' : 'bg-[#f85149] hover:bg-[#da3633]'}>
-              Confirm {tradeType}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ConfirmOrderDialog 
+        open={isConfirmOpen}
+        onOpenChange={setIsConfirmOpen}
+        tradeType={tradeType}
+        activeSymbol={activeSymbol}
+        quantity={quantity}
+        price={price}
+        feesDetails={feesDetails}
+        handlePlaceOrder={handlePlaceOrder}
+      />
       
       {/* AI Agent Settings Dialog */}
-      <Dialog open={isAgentSettingsOpen} onOpenChange={setIsAgentSettingsOpen}>
-        <DialogContent className="bg-[#161b22] border-[#30363d] text-[#c9d1d9] sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-[#ab7df8]">
-              <Settings className="w-5 h-5" /> AI Trader Configuration
-            </DialogTitle>
-            <DialogDescription className="text-[#8b949e]">
-              Customize the behavior and privileges of the Agentic AI.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-[#8b949e] mb-2 block">LLM Provider</label>
-              <select 
-                value={agentConfig.provider}
-                onChange={(e) => setAgentConfig({...agentConfig, provider: e.target.value})}
-                className="w-full bg-[#0d1117] border border-[#30363d] rounded px-3 py-2 text-xs text-[#f0f6fc] outline-none focus:border-[#ab7df8] transition-colors"
-              >
-                <option value="gemini">Google Gemini (Active)</option>
-                <option value="claude">Anthropic Claude (Mock)</option>
-                <option value="codex">OpenAI Codex (Mock)</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-[#8b949e] mb-2 block">Agent Persona (System Instruction)</label>
-              <textarea 
-                value={agentConfig.persona}
-                onChange={(e) => setAgentConfig({...agentConfig, persona: e.target.value})}
-                className="w-full h-32 bg-[#0d1117] border-[#30363d] border rounded p-3 text-xs font-mono text-[#f0f6fc] focus:outline-none focus:border-[#ab7df8] transition-colors resize-none"
-                placeholder="Describe how the AI should behave..."
-              />
-            </div>
-            <div className="bg-[#0d1117] p-4 border border-[#30363d] rounded flex flex-col gap-3">
-              <label className="text-xs font-bold uppercase tracking-wider text-[#8b949e] mb-1 block">Execution Privileges</label>
-              <div className="flex items-center gap-4">
-                <label className="flex items-center gap-2 text-sm cursor-pointer hover:text-white">
-                  <input type="checkbox" checked={agentConfig.allowBuy} onChange={(e) => setAgentConfig({...agentConfig, allowBuy: e.target.checked})} className="accent-[#ab7df8]" />
-                  Allow BUY Execution
-                </label>
-                <label className="flex items-center gap-2 text-sm cursor-pointer hover:text-white">
-                  <input type="checkbox" checked={agentConfig.allowSell} onChange={(e) => setAgentConfig({...agentConfig, allowSell: e.target.checked})} className="accent-[#ab7df8]" />
-                  Allow SELL Execution
-                </label>
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button onClick={() => setIsAgentSettingsOpen(false)} className="bg-[#ab7df8] hover:bg-[#c29bfb] text-black">
-              Save Configuration
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <AgentSettingsDialog 
+        open={isAgentSettingsOpen} 
+        onOpenChange={setIsAgentSettingsOpen} 
+        agentConfig={agentConfig} 
+        setAgentConfig={setAgentConfig} 
+      />
     </div>
   );
 }
