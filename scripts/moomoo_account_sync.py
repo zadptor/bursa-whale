@@ -12,10 +12,10 @@ from futu import (
 )
 
 
-HOST = os.environ.get("FUTU_OPEND_HOST", "127.0.0.1")
-PORT = int(os.environ.get("FUTU_OPEND_PORT", "11111"))
-PREFERRED_ACC_ID = os.environ.get("FUTU_ACC_ID")
-PREFERRED_SECURITY_FIRM = os.environ.get("FUTU_SECURITY_FIRM")
+HOST = os.environ.get("MOOMOO_API_HOST", "127.0.0.1")
+PORT = int(os.environ.get("MOOMOO_API_PORT", "11111"))
+PREFERRED_ACC_ID = os.environ.get("MOOMOO_API_ACC_ID")
+PREFERRED_SECURITY_FIRM = os.environ.get("MOOMOO_API_SECURITY_FIRM")
 
 
 def enum_name(value):
@@ -196,7 +196,7 @@ def main():
     accounts = list_accounts()
     account = choose_account(accounts)
     if not account:
-        raise RuntimeError("OpenD returned no active trading accounts")
+        raise RuntimeError("MooMoo API returned no active trading accounts")
 
     portfolio = sync_portfolio(account)
     print(json.dumps({

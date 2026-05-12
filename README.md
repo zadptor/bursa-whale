@@ -1,19 +1,19 @@
 # AI Stock Trader
 
-A simulated stock trading platform featuring an AI agent that can execute trades on your behalf. Designed with a sleek, dark-themed UI and real-time market data visualization. This project connects to the **Futu OpenD API** to provide real-time data and synchronize live accounts, positions, and quotes.
+A simulated stock trading platform featuring an AI agent that can execute trades on your behalf. Designed with a sleek, dark-themed UI and real-time market data visualization. This project connects to the **MooMoo API** to provide real-time data and synchronize live accounts, positions, and quotes.
 
 ## Features
 
-- **Real-Time Market Data Stream:** Backend connects to Futu OpenD API to stream live quotes and K-Line data via Server-Sent Events (SSE).
+- **Real-Time Market Data Stream:** Backend connects to MooMoo API to stream live quotes and K-Line data via Server-Sent Events (SSE).
 - **Manual Trading:** Execute Buy and Sell market or limit orders.
 - **AI Agent Trading:** Powered by Google Gemini (or mock providers) with customizable system instructions (persona). The agent is restricted to focus exclusively on MAYBANK stock.
-- **Live Sync & Portfolio Management:** Periodically syncs your cash balance and positions with your real Futu account. Order execution logs and transaction fees calculation included.
+- **Live Sync & Portfolio Management:** Periodically syncs your cash balance and positions with your real MooMoo API account. Order execution logs and transaction fees calculation included.
 - **Whale Watcher & Market News:** Simulated real-time market alerts and updates.
 
 ## Tech Stack
 
 - **Frontend:** React 18, Vite, Tailwind CSS, TypeScript
-- **Backend:** Express.js, Futu OpenD TCP Client (Node.js `net` module), Server-Sent Events (SSE)
+- **Backend:** Express.js, MooMoo API TCP Client (Node.js `net` module), Server-Sent Events (SSE)
 - **UI Components:** Customized base components (Radix UI) styled with Tailwind.
 - **Charts:** Lightweight Charts by TradingView
 - **AI Integration:** `@google/genai` (Google Gemini API)
@@ -48,8 +48,8 @@ A simulated stock trading platform featuring an AI agent that can execute trades
 - Node.js (v18 or higher recommended)
 - npm
 - Python 3
-- `futu-api` Python package
-- **Futu OpenD** running locally and logged in. The default config expects `127.0.0.1:11111`.
+- `futu-api` Python package, which provides the official MooMoo API Python bindings
+- **MooMoo API** running locally and logged in. The default config expects `127.0.0.1:11111`.
 
 ### Installation
 
@@ -59,7 +59,7 @@ A simulated stock trading platform featuring an AI agent that can execute trades
    npm install
    ```
 
-2. Install the Futu Python SDK used by account sync:
+2. Install the MooMoo API Python SDK used by account sync:
 
    ```bash
    pip install futu-api
@@ -71,20 +71,20 @@ A simulated stock trading platform featuring an AI agent that can execute trades
 
    ```env
    GEMINI_API_KEY=your_gemini_api_key_here
-   FUTU_OPEND_HOST=127.0.0.1
-   FUTU_OPEND_PORT=11111
+   MOOMOO_API_HOST=127.0.0.1
+   MOOMOO_API_PORT=11111
    ```
 
    Optional account-sync overrides:
 
    ```env
-   FUTU_ACC_ID=your_preferred_account_id
-   FUTU_SECURITY_FIRM=FUTUMY
+   MOOMOO_API_ACC_ID=your_preferred_account_id
+   MOOMOO_API_SECURITY_FIRM=FUTUMY
    ```
 
 ### Running the Application
 
-1. Start Futu OpenD and confirm it is listening on `127.0.0.1:11111`.
+1. Start MooMoo API and confirm it is listening on `127.0.0.1:11111`.
 
 2. Run the application in development mode. This starts both the Express API server and Vite frontend:
 
@@ -100,13 +100,13 @@ npm.cmd run dev
 
 The application will be accessible at `http://localhost:3000`.
 
-To verify OpenD account sync, open:
+To verify MooMoo API account sync, open:
 
 ```text
 http://localhost:3000/api/account
 ```
 
-The response should include `futu.accountFound: true` and `futu.lastError: null`.
+The response should include `moomooApi.accountFound: true` and `moomooApi.lastError: null`.
 
 ### Building for Production
 

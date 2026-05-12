@@ -5,8 +5,8 @@ import os
 import sys
 
 os.environ["appdata"] = os.environ.get(
-    "FUTU_PY_LOG_APPDATA",
-    os.path.join(os.getcwd(), ".futu-py-appdata", str(os.getpid())),
+    "MOOMOO_API_PY_LOG_APPDATA",
+    os.path.join(os.getcwd(), ".moomoo-api-py-appdata", str(os.getpid())),
 )
 
 from futu import (
@@ -17,8 +17,8 @@ from futu import (
 )
 
 
-HOST = os.environ.get("FUTU_OPEND_HOST", "127.0.0.1")
-PORT = int(os.environ.get("FUTU_OPEND_PORT", "11111"))
+HOST = os.environ.get("MOOMOO_API_HOST", "127.0.0.1")
+PORT = int(os.environ.get("MOOMOO_API_PORT", "11111"))
 
 KTYPE_MAP = {
     "1m": KLType.K_1M,
@@ -90,7 +90,7 @@ def snapshot(codes):
             for index in range(len(data)):
                 row = data.iloc[index]
                 records.append({
-                    "futuCode": str(get_value(row, "code", "")),
+                    "moomooApiCode": str(get_value(row, "code", "")),
                     "code": str(get_value(row, "code", "")).split(".")[-1],
                     "name": str(get_value(row, "name", "")),
                     "currentPrice": to_float(get_value(row, "last_price", 0)),
@@ -108,7 +108,7 @@ def snapshot(codes):
 
 
 def history(code, timeframe):
-    futu_code = normalize_code(code)
+    moomoo_api_code = normalize_code(code)
     ktype = KTYPE_MAP.get(timeframe, KLType.K_DAY)
     ctx = open_quote_context()
     try:
@@ -121,7 +121,7 @@ def history(code, timeframe):
         )
         while True:
             ret, data, page_req_key = ctx.request_history_kline(
-                futu_code,
+                moomoo_api_code,
                 **history_range,
                 ktype=ktype,
                 autype=AuType.QFQ,
@@ -144,7 +144,7 @@ def history(code, timeframe):
                     })
             if page_req_key is None:
                 break
-        return {"code": futu_code, "timeframe": timeframe, "data": records}
+        return {"code": moomoo_api_code, "timeframe": timeframe, "data": records}
     finally:
         ctx.close()
 

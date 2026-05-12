@@ -16,7 +16,7 @@ export interface MarketData {
 export interface StockQuote {
   symbol: string;
   code: string;
-  futuCode: string;
+  moomooApiCode: string;
   name: string;
   currentPrice?: number;
   open?: number;

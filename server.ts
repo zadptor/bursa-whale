@@ -10,9 +10,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const QOT_MARKET_MY = 61;
 
-// --- Futu OpenD Client Implementation ---
+// --- MooMoo API Client Implementation ---
 const HEADER_SIZE = 44;
-class FutuClient {
+class MooMooApiClient {
   private client: net.Socket | null = null;
   private serialNo = 0;
   private callbacks = new Map<number, (data: any) => void>();
@@ -27,20 +27,47 @@ class FutuClient {
   }
 
   connect() {
-    this.client = net.createConnection({ port: this.port, host: this.host }, () => {
-      console.log(`[FutuClient] Connected to OpenD at ${this.host}:${this.port}`);
-      this.connected = true;
-      this.initConnect();
-    });
+    if (this.connected) return Promise.resolve(true);
 
-    this.client.on("data", (data) => this.handleData(data));
-    this.client.on("error", (err) => {
-      console.error("[FutuClient] Error:", err.message);
-      this.connected = false;
-    });
-    this.client.on("close", () => {
-      this.connected = false;
-      console.log("[FutuClient] Connection closed");
+    if (this.client) {
+      this.client.removeAllListeners();
+      this.client.destroy();
+      this.client = null;
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const settle = (result: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+
+      this.client = net.createConnection({ port: this.port, host: this.host }, () => {
+        console.log(`[MooMooApiClient] Connected to MooMoo API at ${this.host}:${this.port}`);
+        this.client?.setTimeout(0);
+        this.connected = true;
+        this.initConnect();
+        settle(true);
+      });
+
+      this.client.setTimeout(3000);
+      this.client.on("data", (data) => this.handleData(data));
+      this.client.on("timeout", () => {
+        console.error(`[MooMooApiClient] Connection timed out at ${this.host}:${this.port}`);
+        this.connected = false;
+        this.client?.destroy();
+        settle(false);
+      });
+      this.client.on("error", (err) => {
+        console.error("[MooMooApiClient] Error:", err.message);
+        this.connected = false;
+        settle(false);
+      });
+      this.client.on("close", () => {
+        this.connected = false;
+        console.log("[MooMooApiClient] Connection closed");
+      });
     });
   }
 
@@ -129,7 +156,7 @@ class FutuClient {
           pushHandler(response);
         }
       } catch (e) {
-        console.error("[FutuClient] Parse Error:", e);
+        console.error("[MooMooApiClient] Parse Error:", e);
       }
       offset += HEADER_SIZE + bodyLen;
     }
@@ -143,10 +170,12 @@ async function startServer() {
   const HOST = process.env.HOST || "localhost";
   app.use(express.json());
 
-  const futu = new FutuClient(11111, "127.0.0.1");
-  futu.connect();
-  const accountSyncScript = path.join(__dirname, "scripts", "futu_account_sync.py");
-  const marketSyncScript = path.join(__dirname, "scripts", "futu_market_sync.py");
+  const MOOMOO_API_HOST = process.env.MOOMOO_API_HOST || "127.0.0.1";
+  const MOOMOO_API_PORT = Number(process.env.MOOMOO_API_PORT || 11111);
+  const moomooApi = new MooMooApiClient(MOOMOO_API_PORT, MOOMOO_API_HOST);
+  moomooApi.connect();
+  const accountSyncScript = path.join(__dirname, "scripts", "moomoo_account_sync.py");
+  const marketSyncScript = path.join(__dirname, "scripts", "moomoo_market_sync.py");
 
   // --- Real-Time SSE Broadcaster ---
   let clients: any[] = [];
@@ -154,8 +183,8 @@ async function startServer() {
     clients.forEach(client => client.res.write(`data: ${JSON.stringify(data)}\n\n`));
   };
 
-  // Handle Real-Time Updates from Futu (Proto 3005: Basic Quote, 3003: K-Line)
-  futu.onPush(3005, (data) => {
+  // Handle Real-Time Updates from MooMoo API (Proto 3005: Basic Quote, 3003: K-Line)
+  moomooApi.onPush(3005, (data) => {
     if (data.s2c && data.s2c.basicQotList) {
       data.s2c.basicQotList.forEach((q: any) => {
         broadcast({
@@ -172,15 +201,15 @@ async function startServer() {
   });
 
   // --- Backend Logic Migration ---
-  let futuAccID: string | null = null;
-  let futuSyncStatus = {
+  let moomooApiAccID: string | null = null;
+  let moomooApiSyncStatus = {
     connected: false,
     accountFound: false,
     lastSyncAt: null as string | null,
     lastError: null as string | null,
     account: null as any,
   };
-  let isSyncingFutuAccount = false;
+  let isSyncingMooMooApiAccount = false;
   let whaleAlerts: any[] = [];
   let orders: any[] = [];
   let balance = 0;
@@ -188,7 +217,29 @@ async function startServer() {
   let positions: any[] = [];
   let stockCache: any[] = [];
 
-  const toFutuCode = (symbol: string) => {
+  const resetLiveData = (lastError: string | null) => {
+    moomooApiAccID = null;
+    balance = 0;
+    portfolio = {};
+    positions = [];
+    stockCache = [];
+    orders = [];
+    whaleAlerts = [];
+    moomooApiSyncStatus = {
+      connected: moomooApi.connected,
+      accountFound: false,
+      lastSyncAt: null,
+      lastError,
+      account: null,
+    };
+    broadcast({
+      type: "DISCONNECTED",
+      message: lastError || "MooMoo API is disconnected",
+      timestamp: new Date().toISOString(),
+    });
+  };
+
+  const toMooMooApiCode = (symbol: string) => {
     if (!symbol) return "";
     if (symbol.startsWith("MY.")) return symbol;
     if (symbol.endsWith(".MY")) return `MY.${symbol.slice(0, -3)}`;
@@ -228,12 +279,12 @@ async function startServer() {
 
   const getStaticStocks = () => {
     return new Promise<any[]>((resolve) => {
-      if (!futu.connected) {
+      if (!moomooApi.connected) {
         resolve(stockCache);
         return;
       }
 
-      futu.getStaticInfo(QOT_MARKET_MY, (data) => {
+      moomooApi.getStaticInfo(QOT_MARKET_MY, (data) => {
         if (data.s2c && data.s2c.staticInfoList) {
           const stocks = data.s2c.staticInfoList
             .map((s: any) => {
@@ -242,7 +293,7 @@ async function startServer() {
               return {
                 symbol: code,
                 code,
-                futuCode: `MY.${code}`,
+                moomooApiCode: `MY.${code}`,
                 name,
               };
             })
@@ -259,26 +310,26 @@ async function startServer() {
   const getStockSnapshots = async (stocks: any[]) => {
     if (stocks.length === 0) return [];
     try {
-      const payload = await runPythonJson(marketSyncScript, ["snapshot", ...stocks.map((stock) => stock.futuCode)]);
-      const snapshots = new Map<string, any>((payload.data || []).map((item: any) => [item.futuCode, item]));
+      const payload = await runPythonJson(marketSyncScript, ["snapshot", ...stocks.map((stock) => stock.moomooApiCode)]);
+      const snapshots = new Map<string, any>((payload.data || []).map((item: any) => [item.moomooApiCode, item]));
       return stocks.map((stock) => ({
         ...stock,
-        ...(snapshots.get(stock.futuCode) || {}),
+        ...(snapshots.get(stock.moomooApiCode) || {}),
       }));
     } catch (error: any) {
-      console.warn(`[MarketSync] Snapshot unavailable: ${error.message || String(error)}`);
+      console.warn(`[MooMooApiMarketSync] Snapshot unavailable: ${error.message || String(error)}`);
       return stocks;
     }
   };
 
   const mergePositionStocks = (stocks: any[]) => {
-    const byCode = new Map(stocks.map((stock) => [stock.futuCode, stock]));
+    const byCode = new Map(stocks.map((stock) => [stock.moomooApiCode, stock]));
     positions.forEach((position) => {
       const existing = byCode.get(position.symbol) || {};
       byCode.set(position.symbol, {
         symbol: position.code,
         code: position.code,
-        futuCode: position.symbol,
+        moomooApiCode: position.symbol,
         name: position.name || existing.name || position.symbol,
         currentPrice: position.currentPrice || existing.currentPrice,
         lotSize: existing.lotSize || 100,
@@ -307,20 +358,24 @@ async function startServer() {
     };
   };
 
-  const syncFutuAccount = async () => {
-    if (isSyncingFutuAccount) return;
-    isSyncingFutuAccount = true;
-    futuSyncStatus.connected = futu.connected;
+  const syncMooMooApiAccount = async () => {
+    if (isSyncingMooMooApiAccount) return;
+    if (!moomooApi.connected) {
+      resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+      return;
+    }
+    isSyncingMooMooApiAccount = true;
+    moomooApiSyncStatus.connected = moomooApi.connected;
     try {
       const payload = await runAccountSyncScript();
-      futuAccID = payload.account.acc_id;
+      moomooApiAccID = payload.account.acc_id;
       balance = payload.funds.cash;
       portfolio = {};
       positions = [];
 
       payload.positions.forEach((position: any) => {
         const rawCode = String(position.code || "");
-        const key = toFutuCode(rawCode);
+        const key = toMooMooApiCode(rawCode);
         portfolio[key] = position.qty;
         positions.push({
           symbol: key,
@@ -332,29 +387,29 @@ async function startServer() {
         });
       });
 
-      futuSyncStatus = {
-        connected: futu.connected,
+      moomooApiSyncStatus = {
+        connected: moomooApi.connected,
         accountFound: true,
         lastSyncAt: new Date().toISOString(),
         lastError: null,
         account: payload.account,
       };
-      console.log(`[FutuSync] Synced account ${futuAccID}`);
+      console.log(`[MooMooApiSync] Synced account ${moomooApiAccID}`);
     } catch (error: any) {
-      futuSyncStatus = {
-        ...futuSyncStatus,
-        connected: futu.connected,
+      moomooApiSyncStatus = {
+        ...moomooApiSyncStatus,
+        connected: moomooApi.connected,
         accountFound: false,
         lastError: error.message || String(error),
       };
-      console.warn(`[FutuSync] Account sync failed: ${futuSyncStatus.lastError}`);
+      console.warn(`[MooMooApiSync] Account sync failed: ${moomooApiSyncStatus.lastError}`);
     } finally {
-      isSyncingFutuAccount = false;
+      isSyncingMooMooApiAccount = false;
     }
   };
 
-  setTimeout(syncFutuAccount, 1000);
-  setInterval(syncFutuAccount, 10000); // Sync every 10s
+  setTimeout(syncMooMooApiAccount, 1000);
+  setInterval(syncMooMooApiAccount, 10000); // Sync every 10s
 
   const calculateFees = (quantity: number, price: number) => {
     const totalValue = quantity * price;
@@ -370,16 +425,19 @@ async function startServer() {
 
   // Subscribe to real-time quotes if connected
   setInterval(async () => {
-    if (futu.connected) {
+    if (moomooApi.connected) {
       const stocks = await getStaticStocks();
       const securities = stocks.map(s => ({ market: QOT_MARKET_MY, code: s.code }));
-      futu.subscribe(securities, [1, 2]); // 1: Basic, 2: K-line
+      moomooApi.subscribe(securities, [1, 2]); // 1: Basic, 2: K-line
     }
   }, 30000);
 
   // --- API Routes ---
   app.get("/api/account", (req, res) => {
-    res.json({ balance, portfolio, positions, futu: futuSyncStatus });
+    if (!moomooApi.connected) {
+      resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+    }
+    res.json({ balance, portfolio, positions, moomooApi: moomooApiSyncStatus });
   });
 
   app.get("/api/market-stream", (req, res) => {
@@ -398,6 +456,11 @@ async function startServer() {
   });
 
   app.post("/api/order", (req, res) => {
+    if (!moomooApi.connected) {
+      resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+      return res.status(503).json({ error: moomooApiSyncStatus.lastError });
+    }
+
     const { symbol, type, quantity, price } = req.body;
     if (!symbol || !type || !quantity || !price) {
       return res.status(400).json({ error: "Missing order details" });
@@ -451,19 +514,27 @@ async function startServer() {
 
   app.get("/api/stocks", async (req, res) => {
     try {
+      if (!moomooApi.connected) {
+        resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+        return res.status(503).json({ error: moomooApiSyncStatus.lastError });
+      }
       const stocks = await getStaticStocks();
       const stocksWithPrices = await getStockSnapshots(stocks);
       const mergedStocks = mergePositionStocks(stocksWithPrices);
       stockCache = mergedStocks;
       res.json(mergedStocks);
     } catch (error: any) {
-      res.status(503).json({ error: error.message || "Unable to retrieve Bursa stocks from OpenD" });
+      res.status(503).json({ error: error.message || "Unable to retrieve Bursa stocks from MooMoo API" });
     }
   });
 
   app.get("/api/history", async (req, res) => {
     try {
-      const symbol = toFutuCode(String(req.query.symbol || ""));
+      if (!moomooApi.connected) {
+        resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+        return res.status(503).json({ error: moomooApiSyncStatus.lastError });
+      }
+      const symbol = toMooMooApiCode(String(req.query.symbol || ""));
       const timeframe = String(req.query.timeframe || "D");
       if (!symbol) {
         return res.status(400).json({ error: "Missing symbol" });
@@ -480,15 +551,48 @@ async function startServer() {
         throw error;
       }
     } catch (error: any) {
-      res.status(503).json({ error: error.message || "Unable to retrieve history from OpenD" });
+      res.status(503).json({ error: error.message || "Unable to retrieve history from MooMoo API" });
     }
   });
 
   app.get("/api/market-status", (req, res) => {
+    if (!moomooApi.connected && moomooApiSyncStatus.connected) {
+      resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+    }
     res.json({ 
-      status: futu.connected ? "connected" : "disconnected", 
-      source: "FutuOpenD",
-      market: "Bursa Malaysia (MY)"
+      status: moomooApi.connected ? "connected" : "disconnected",
+      connected: moomooApi.connected,
+      accountFound: moomooApiSyncStatus.accountFound,
+      lastSyncAt: moomooApiSyncStatus.lastSyncAt,
+      lastError: moomooApiSyncStatus.lastError,
+      source: "MooMoo API",
+      market: "Bursa Malaysia (MY)",
+      host: MOOMOO_API_HOST,
+      port: MOOMOO_API_PORT,
+    });
+  });
+
+  app.post("/api/connect", async (req, res) => {
+    const connected = await moomooApi.connect();
+    if (!connected) {
+      resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+      return res.status(503).json({
+        connected: false,
+        accountFound: false,
+        lastError: moomooApiSyncStatus.lastError,
+        host: MOOMOO_API_HOST,
+        port: MOOMOO_API_PORT,
+      });
+    }
+
+    await syncMooMooApiAccount();
+    res.json({
+      connected: moomooApi.connected,
+      accountFound: moomooApiSyncStatus.accountFound,
+      lastSyncAt: moomooApiSyncStatus.lastSyncAt,
+      lastError: moomooApiSyncStatus.lastError,
+      host: MOOMOO_API_HOST,
+      port: MOOMOO_API_PORT,
     });
   });
 

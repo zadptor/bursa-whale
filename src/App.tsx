@@ -15,7 +15,9 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   AlertTriangle,
-  Info
+  Info,
+  Power,
+  RefreshCw
 } from "lucide-react";
 import { motion } from "motion/react";
 import { Chart } from "@/components/Chart";
@@ -67,7 +69,27 @@ const latestRSI = (data: MarketData[], period = 14) => {
   return averageLoss === 0 ? 100 : 100 - (100 / (1 + averageGain / averageLoss));
 };
 
+type ConnectionStatus = {
+  connected: boolean;
+  accountFound?: boolean;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+  source?: string;
+  market?: string;
+  host?: string;
+  port?: number;
+};
+
 export default function App() {
+  const [view, setView] = useState<"home" | "trading">("home");
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>({
+    connected: false,
+    source: "MooMoo API",
+    market: "Bursa Malaysia (MY)",
+    host: "127.0.0.1",
+    port: 11111,
+  });
+  const [isConnecting, setIsConnecting] = useState(false);
   const [whaleAlerts, setWhaleAlerts] = useState<WhaleAlert[]>([]);
   const [activeSymbol, setActiveSymbol] = useState("");
 
@@ -86,7 +108,7 @@ export default function App() {
   const [portfolio, setPortfolio] = useState<Record<string, number>>({});
   const [positions, setPositions] = useState<PortfolioPosition[]>([]);
   const [marketSearch, setMarketSearch] = useState("");
-  const selectedStock = stocks.find((stock) => stock.futuCode === activeSymbol);
+  const selectedStock = stocks.find((stock) => stock.moomooApiCode === activeSymbol);
   const selectedPrice = selectedStock?.currentPrice || parseFloat(price) || 0;
   const priceChange = selectedStock?.prevClose && selectedPrice
     ? selectedPrice - selectedStock.prevClose
@@ -98,7 +120,7 @@ export default function App() {
 
   const [isAgentSettingsOpen, setIsAgentSettingsOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfig>({
-    persona: "You are an AI stock trader for Bursa Malaysia. Use the currently selected stock and OpenD-synced market/account data. Keep answers brief.",
+    persona: "You are an AI stock trader for Bursa Malaysia. Use the currently selected stock and MooMoo API-synced market/account data. Keep answers brief.",
     provider: "gemini",
     allowBuy: true,
     allowSell: true
@@ -123,6 +145,105 @@ export default function App() {
   );
 
   const feesDetails = calculateFees(quantity, price);
+
+  const resetClientState = () => {
+    setWhaleAlerts([]);
+    setActiveSymbol("");
+    setChartData([]);
+    setLastChartUpdate(undefined);
+    setStocks([]);
+    setPrice("");
+    setOrderLogs([]);
+    setBalance(0);
+    setPortfolio({});
+    setPositions([]);
+    setMarketSearch("");
+  };
+
+  const handleConnect = async () => {
+    setIsConnecting(true);
+    try {
+      const response = await fetch("/api/connect", { method: "POST" });
+      const data = await response.json();
+      setConnectionStatus({
+        connected: Boolean(data.connected),
+        accountFound: data.accountFound,
+        lastSyncAt: data.lastSyncAt,
+        lastError: data.lastError,
+        source: "MooMoo API",
+        market: "Bursa Malaysia (MY)",
+        host: data.host,
+        port: data.port,
+      });
+
+      if (!response.ok || !data.connected) {
+        resetClientState();
+        throw new Error(data.lastError || "MooMoo API is not reachable");
+      }
+
+      setView("trading");
+      toast.success("MooMoo API connected", {
+        description: data.accountFound ? "Account and market sync started." : "Market connection is active; account sync is not ready yet.",
+      });
+    } catch (error: any) {
+      toast.error("Connection failed", {
+        description: error.message || "Start MooMoo API on localhost:11111 and try again.",
+      });
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const fetchStatus = async () => {
+      try {
+        const response = await fetch("/api/market-status");
+        const data = await response.json();
+        if (!isMounted) return;
+        const nextStatus = {
+          connected: Boolean(data.connected),
+          accountFound: data.accountFound,
+          lastSyncAt: data.lastSyncAt,
+          lastError: data.lastError,
+          source: data.source,
+          market: data.market,
+          host: data.host,
+          port: data.port,
+        };
+        setConnectionStatus(nextStatus);
+
+        if (view === "trading" && !nextStatus.connected) {
+          resetClientState();
+          setView("home");
+          toast.error("MooMoo API disconnected", {
+            description: nextStatus.lastError || "Trading data has been reset.",
+            id: "moomoo-api-disconnected",
+          });
+        }
+      } catch (error: any) {
+        if (!isMounted) return;
+        setConnectionStatus((current) => ({
+          ...current,
+          connected: false,
+          lastError: error.message || "Unable to read connection status",
+        }));
+        if (view === "trading") {
+          resetClientState();
+          setView("home");
+        }
+      }
+    };
+
+    fetchStatus();
+    const statusInterval = setInterval(fetchStatus, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(statusInterval);
+    };
+  }, [view]);
 
   const validateOrder = () => {
     const qty = parseInt(quantity);
@@ -152,6 +273,12 @@ export default function App() {
   };
 
   const triggerOrder = () => {
+    if (!connectionStatus.connected) {
+      toast.error("MooMoo API is disconnected", {
+        description: "Return home and reconnect before placing orders.",
+      });
+      return;
+    }
     if (!validateOrder()) return;
     
     // Significant order threshold: RM 10k
@@ -192,7 +319,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!activeSymbol) return;
+    if (!connectionStatus.connected || !activeSymbol) return;
 
     const fetchHistory = async () => {
       try {
@@ -212,10 +339,10 @@ export default function App() {
     };
 
     fetchHistory();
-  }, [activeTimeframe, activeSymbol, selectedStock?.currentPrice]);
+  }, [activeTimeframe, activeSymbol, selectedStock?.currentPrice, connectionStatus.connected]);
 
   useEffect(() => {
-    if (!activeSymbol) return;
+    if (!connectionStatus.connected || !activeSymbol) return;
 
     // --- Real-Time Market Stream ---
     const eventSource = new EventSource('/api/market-stream');
@@ -227,7 +354,7 @@ export default function App() {
     eventSource.onerror = (err) => {
       console.error("[MarketStream] Connection error:", err);
       toast.error("Market stream disconnected", {
-        description: "Attempting to reconnect...",
+        description: "Checking MooMoo API connection...",
         id: "stream-error"
       });
     };
@@ -257,14 +384,25 @@ export default function App() {
           return updated;
         });
       }
+      if (data.type === "DISCONNECTED") {
+        resetClientState();
+        setConnectionStatus((current) => ({ ...current, connected: false, lastError: data.message }));
+        setView("home");
+        toast.error("MooMoo API disconnected", {
+          description: "Portfolio, market data, and chart state have been reset.",
+          id: "moomoo-api-disconnected",
+        });
+      }
     };
 
     return () => {
       eventSource.close();
     };
-  }, [activeSymbol]);
+  }, [activeSymbol, connectionStatus.connected]);
 
   useEffect(() => {
+    if (view !== "trading" || !connectionStatus.connected) return;
+
     const fetchWhaleAlerts = async () => {
       try {
         const response = await fetch('/api/whale-alerts');
@@ -281,16 +419,23 @@ export default function App() {
       try {
         const response = await fetch('/api/stocks');
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Stock sync failed");
+        if (!response.ok) {
+          if (response.status === 503) {
+            resetClientState();
+            setConnectionStatus((current) => ({ ...current, connected: false, lastError: data.error }));
+            setView("home");
+          }
+          throw new Error(data.error || "Stock sync failed");
+        }
         setStocks(data);
         if (!activeSymbol && data.length > 0) {
           const firstPricedStock = data.find((stock: StockQuote) => stock.currentPrice && stock.currentPrice > 0) || data[0];
-          setActiveSymbol(firstPricedStock.futuCode);
+          setActiveSymbol(firstPricedStock.moomooApiCode);
           if (firstPricedStock.currentPrice) setPrice(firstPricedStock.currentPrice.toFixed(3));
         }
       } catch (error) {
         console.error('Failed to fetch stocks:', error);
-        toast.error("Stock Sync Failed", { description: "Could not retrieve Bursa stocks from OpenD" });
+        toast.error("Stock Sync Failed", { description: "Could not retrieve Bursa stocks from MooMoo API" });
       }
     };
 
@@ -308,6 +453,20 @@ export default function App() {
       try {
         const response = await fetch('/api/account');
         const data = await response.json();
+        if (data.moomooApi) {
+          setConnectionStatus((current) => ({
+            ...current,
+            connected: Boolean(data.moomooApi.connected),
+            accountFound: data.moomooApi.accountFound,
+            lastSyncAt: data.moomooApi.lastSyncAt,
+            lastError: data.moomooApi.lastError,
+          }));
+          if (!data.moomooApi.connected) {
+            resetClientState();
+            setView("home");
+            return;
+          }
+        }
         setBalance(data.balance);
         setPortfolio(data.portfolio);
         setPositions(data.positions || []);
@@ -332,7 +491,89 @@ export default function App() {
       clearInterval(orderInterval);
       clearInterval(accountInterval);
     };
-  }, []);
+  }, [view, connectionStatus.connected]);
+
+  const endpoint = `${connectionStatus.host || "127.0.0.1"}:${connectionStatus.port || 11111}`;
+  const lastSyncLabel = connectionStatus.lastSyncAt
+    ? new Date(connectionStatus.lastSyncAt).toLocaleString()
+    : "Not synced";
+
+  if (view === "home") {
+    return (
+      <div className="h-screen bg-[#0d1117] text-[#c9d1d9] font-sans overflow-hidden border border-[#30363d] selection:bg-[#2ea04333]">
+        <Toaster theme="dark" position="bottom-right" />
+
+        <div className="h-10 flex items-center justify-between px-4 bg-[#161b22] border-b border-[#30363d] select-none">
+          <div className="flex items-center gap-3">
+            <div className="w-5 h-5 bg-[#2ea043] rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-lg shadow-emerald-500/20">BW</div>
+            <span className="text-sm font-semibold tracking-tight text-[#f0f6fc]">
+              BursaWhale <span className="text-[#8b949e] font-normal px-2">|</span>
+              <span className="text-[#2ea043] font-mono text-[11px] font-bold">v0.1.2-alpha</span>
+            </span>
+          </div>
+          <div className="hidden sm:flex items-center gap-2 text-[10px] font-mono uppercase text-[#8b949e]">
+            <span className={`w-1.5 h-1.5 rounded-full ${connectionStatus.connected ? "bg-[#2ea043]" : "bg-[#f85149]"}`}></span>
+            MooMoo API {connectionStatus.connected ? "Connected" : "Disconnected"}
+          </div>
+        </div>
+
+        <main className="h-[calc(100vh-2.5rem)] grid place-items-center px-4">
+          <div className="w-full max-w-2xl border border-[#30363d] bg-[#161b22] rounded-md shadow-2xl shadow-black/40">
+            <div className="p-6 border-b border-[#30363d]">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-[10px] font-mono font-bold uppercase tracking-[0.2em] text-[#8b949e]">Gateway Required</div>
+                  <h1 className="mt-3 text-2xl font-bold tracking-tight text-[#f0f6fc]">Connect MooMoo API before trading</h1>
+                  <p className="mt-2 text-sm text-[#8b949e] leading-6">
+                    The trading workspace stays locked until MooMoo API responds. If the connection drops, portfolio, market list, chart data, and session orders are cleared.
+                  </p>
+                </div>
+                <div className={`p-3 rounded border ${connectionStatus.connected ? "border-[#2ea04355] bg-[#2ea04311] text-[#2ea043]" : "border-[#f8514955] bg-[#f8514911] text-[#f85149]"}`}>
+                  <Power className="w-5 h-5" />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-3 border-b border-[#30363d]">
+              <div className="p-4 border-b sm:border-b-0 sm:border-r border-[#30363d]">
+                <div className="text-[9px] font-bold uppercase tracking-widest text-[#8b949e]">Endpoint</div>
+                <div className="mt-2 text-sm font-mono text-[#f0f6fc]">{endpoint}</div>
+              </div>
+              <div className="p-4 border-b sm:border-b-0 sm:border-r border-[#30363d]">
+                <div className="text-[9px] font-bold uppercase tracking-widest text-[#8b949e]">Market</div>
+                <div className="mt-2 text-sm font-mono text-[#f0f6fc]">{connectionStatus.market || "Bursa Malaysia (MY)"}</div>
+              </div>
+              <div className="p-4">
+                <div className="text-[9px] font-bold uppercase tracking-widest text-[#8b949e]">Last Sync</div>
+                <div className="mt-2 text-sm font-mono text-[#f0f6fc]">{lastSyncLabel}</div>
+              </div>
+            </div>
+
+            {connectionStatus.lastError && (
+              <div className="m-4 p-3 border border-[#f8514955] bg-[#f8514911] rounded text-xs text-[#ffb3ad] flex gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{connectionStatus.lastError}</span>
+              </div>
+            )}
+
+            <div className="p-4 flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
+              <div className="text-[11px] text-[#8b949e]">
+                Start MooMoo API locally, confirm it is listening on <span className="font-mono text-[#c9d1d9]">{endpoint}</span>, then connect.
+              </div>
+              <Button
+                onClick={handleConnect}
+                disabled={isConnecting}
+                className="h-11 px-5 bg-[#2ea043] hover:bg-[#238636] text-white rounded font-bold uppercase tracking-wider text-xs"
+              >
+                {isConnecting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Power className="w-4 h-4" />}
+                {isConnecting ? "Connecting" : connectionStatus.connected ? "Enter Trading" : "Connect"}
+              </Button>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen flex flex-col bg-[#0d1117] text-[#c9d1d9] font-sans overflow-hidden border border-[#30363d] selection:bg-[#2ea04333]">
@@ -450,22 +691,22 @@ export default function App() {
               </div>
               <ScrollArea className="flex-1">
                 <div className="p-2 space-y-1">
-                  {stocks.filter(s => s.code.toLowerCase().includes(marketSearch.toLowerCase()) || s.name?.toLowerCase().includes(marketSearch.toLowerCase()) || s.futuCode.toLowerCase().includes(marketSearch.toLowerCase())).map((stock) => (
+                  {stocks.filter(s => s.code.toLowerCase().includes(marketSearch.toLowerCase()) || s.name?.toLowerCase().includes(marketSearch.toLowerCase()) || s.moomooApiCode.toLowerCase().includes(marketSearch.toLowerCase())).map((stock) => (
                     <div 
                       key={stock.code} 
                       onClick={() => {
-                        setActiveSymbol(stock.futuCode);
+                        setActiveSymbol(stock.moomooApiCode);
                         if (stock.currentPrice) setPrice(stock.currentPrice.toFixed(3));
                       }}
-                      className={`p-3 border rounded transition-colors cursor-pointer group flex justify-between items-center ${activeSymbol === stock.futuCode ? 'bg-[#161b22] border-[#2ea043]' : 'bg-[#161b22] border-[#30363d] hover:border-[#8b949e]'}`}
+                      className={`p-3 border rounded transition-colors cursor-pointer group flex justify-between items-center ${activeSymbol === stock.moomooApiCode ? 'bg-[#161b22] border-[#2ea043]' : 'bg-[#161b22] border-[#30363d] hover:border-[#8b949e]'}`}
                     >
                       <div className="flex flex-col">
                         <span className="text-[11px] font-mono font-bold text-[#f0f6fc] group-hover:text-[#2ea043]">{stock.name}</span>
                         <div className="flex items-center gap-2">
                           <span className="text-[9px] text-[#8b949e]">{stock.code}</span>
-                          {(portfolio[stock.futuCode] || 0) > 0 && (
+                          {(portfolio[stock.moomooApiCode] || 0) > 0 && (
                             <Badge className="h-3 text-[7px] bg-emerald-500/20 text-emerald-400 border-none px-1">
-                              {portfolio[stock.futuCode]} U ({(portfolio[stock.futuCode] as number) / (stock.lotSize || 100)} LOTS)
+                              {portfolio[stock.moomooApiCode]} U ({(portfolio[stock.moomooApiCode] as number) / (stock.lotSize || 100)} LOTS)
                             </Badge>
                           )}
                         </div>
@@ -484,7 +725,7 @@ export default function App() {
           </Tabs>
 
           <div className="p-4 border-t border-[#30363d] bg-[#161b22]">
-            <div className="text-[9px] text-[#8b949e] mb-1 uppercase tracking-tighter italic">Source: Futu OpenD Gateway</div>
+            <div className="text-[9px] text-[#8b949e] mb-1 uppercase tracking-tighter italic">Source: MooMoo API Gateway</div>
             <div className="flex gap-2 items-center text-[10px] text-[#2ea043] font-bold">
               <div className="w-1.5 h-1.5 rounded-full bg-[#2ea043] animate-pulse"></div> REAL-TIME STREAM ACTIVE
             </div>
