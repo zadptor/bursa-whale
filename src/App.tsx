@@ -108,6 +108,9 @@ export default function App() {
   const [portfolio, setPortfolio] = useState<Record<string, number>>({});
   const [positions, setPositions] = useState<PortfolioPosition[]>([]);
   const [marketSearch, setMarketSearch] = useState("");
+  const [marketSearchMode, setMarketSearchMode] = useState<"name" | "code">("name");
+  const [marketSuggestions, setMarketSuggestions] = useState<StockQuote[]>([]);
+  const [isMarketSearching, setIsMarketSearching] = useState(false);
   const selectedStock = stocks.find((stock) => stock.moomooApiCode === activeSymbol);
   const selectedPrice = selectedStock?.currentPrice || parseFloat(price) || 0;
   const priceChange = selectedStock?.prevClose && selectedPrice
@@ -146,6 +149,22 @@ export default function App() {
 
   const feesDetails = calculateFees(quantity, price);
 
+  const selectStock = (stock: StockQuote) => {
+    setActiveSymbol(stock.moomooApiCode);
+    setPrice(stock.currentPrice ? stock.currentPrice.toFixed(3) : "");
+  };
+
+  const normalizedMarketSearch = marketSearch.trim().toLowerCase();
+  const nameSuggestions = marketSearchMode === "name" ? marketSuggestions.slice(0, 8) : [];
+  const visibleStocks = stocks.filter((stock) => {
+    if (!normalizedMarketSearch) return true;
+    if (marketSearchMode === "name") {
+      return stock.name?.toLowerCase().startsWith(normalizedMarketSearch);
+    }
+    return stock.code.toLowerCase().includes(normalizedMarketSearch)
+      || stock.moomooApiCode.toLowerCase().includes(normalizedMarketSearch);
+  });
+
   const resetClientState = () => {
     setWhaleAlerts([]);
     setActiveSymbol("");
@@ -158,7 +177,74 @@ export default function App() {
     setPortfolio({});
     setPositions([]);
     setMarketSearch("");
+    setMarketSearchMode("name");
+    setMarketSuggestions([]);
+    setIsMarketSearching(false);
   };
+
+  const handleMarketSearch = async () => {
+    const query = marketSearch.trim();
+    if (!query) return;
+    if (!connectionStatus.connected) {
+      toast.error("MooMoo API is disconnected", {
+        description: "Reconnect before searching Bursa stocks.",
+      });
+      return;
+    }
+
+    setIsMarketSearching(true);
+    try {
+      const response = await fetch(`/api/stocks/search?q=${encodeURIComponent(query)}&by=${marketSearchMode}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Bursa search failed");
+
+      setStocks(data);
+      const exactMatch = data.find((stock: StockQuote) => {
+        const normalizedQuery = query.toUpperCase().replace(/^MY\./, "").replace(/\.MY$/, "");
+        if (marketSearchMode === "name") {
+          return stock.name.toUpperCase() === query.toUpperCase();
+        }
+        return stock.code.toUpperCase() === normalizedQuery || stock.moomooApiCode.toUpperCase() === `MY.${normalizedQuery}`;
+      });
+      selectStock(exactMatch || data[0]);
+    } catch (error: any) {
+      toast.error("Bursa Search Failed", {
+        description: error.message || "No active Bursa stock found.",
+      });
+    } finally {
+      setIsMarketSearching(false);
+    }
+  };
+
+  useEffect(() => {
+    if (marketSearchMode !== "name" || !connectionStatus.connected) {
+      setMarketSuggestions([]);
+      return;
+    }
+
+    const query = marketSearch.trim();
+    if (!query) {
+      setMarketSuggestions([]);
+      return;
+    }
+
+    let isCurrent = true;
+    const timeout = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/stocks/search?q=${encodeURIComponent(query)}&by=name`);
+        const data = await response.json();
+        if (!isCurrent) return;
+        setMarketSuggestions(response.ok ? data : []);
+      } catch {
+        if (isCurrent) setMarketSuggestions([]);
+      }
+    }, 180);
+
+    return () => {
+      isCurrent = false;
+      window.clearTimeout(timeout);
+    };
+  }, [marketSearch, marketSearchMode, connectionStatus.connected]);
 
   const handleConnect = async () => {
     setIsConnecting(true);
@@ -430,8 +516,7 @@ export default function App() {
         setStocks(data);
         if (!activeSymbol && data.length > 0) {
           const firstPricedStock = data.find((stock: StockQuote) => stock.currentPrice && stock.currentPrice > 0) || data[0];
-          setActiveSymbol(firstPricedStock.moomooApiCode);
-          if (firstPricedStock.currentPrice) setPrice(firstPricedStock.currentPrice.toFixed(3));
+          selectStock(firstPricedStock);
         }
       } catch (error) {
         console.error('Failed to fetch stocks:', error);
@@ -679,25 +764,83 @@ export default function App() {
 
             <TabsContent value="market" className="flex-1 overflow-hidden data-[state=inactive]:hidden flex flex-col mt-0">
               <div className="p-2 border-b border-[#30363d] shrink-0">
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#8b949e]" />
-                  <Input 
-                    value={marketSearch}
-                    onChange={(e) => setMarketSearch(e.target.value)}
-                    placeholder="Search by name, symbol, or code..." 
-                    className="w-full bg-[#161b22] border-[#30363d] h-8 pl-8 text-[10px] focus-visible:ring-1 focus-visible:ring-[#2ea043] focus-visible:border-transparent text-[#f0f6fc]"
-                  />
+                <div className="mb-2 grid grid-cols-2 gap-1 rounded border border-[#30363d] bg-[#0d1117] p-1">
+                  {(["name", "code"] as const).map((mode) => (
+                    <label
+                      key={mode}
+                      className={`h-7 cursor-pointer rounded flex items-center justify-center gap-1.5 text-[9px] font-bold uppercase tracking-wider transition-colors ${marketSearchMode === mode ? "bg-[#21262d] text-[#f0f6fc]" : "text-[#8b949e] hover:text-[#c9d1d9]"}`}
+                    >
+                      <input
+                        type="radio"
+                        name="market-search-mode"
+                        value={mode}
+                        checked={marketSearchMode === mode}
+                        onChange={() => {
+                          setMarketSearchMode(mode);
+                          setMarketSearch("");
+                        }}
+                        className="sr-only"
+                      />
+                      <span className={`h-2.5 w-2.5 rounded-full border ${marketSearchMode === mode ? "border-[#2ea043] bg-[#2ea043]" : "border-[#8b949e]"}`}></span>
+                      {mode === "name" ? "Name" : "Code"}
+                    </label>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#8b949e]" />
+                    <Input 
+                      value={marketSearch}
+                      onChange={(e) => setMarketSearch(e.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          handleMarketSearch();
+                        }
+                      }}
+                      placeholder={marketSearchMode === "name" ? "Search by stock name..." : "Search by stock code..."} 
+                      className="w-full bg-[#161b22] border-[#30363d] h-8 pl-8 text-[10px] focus-visible:ring-1 focus-visible:ring-[#2ea043] focus-visible:border-transparent text-[#f0f6fc]"
+                    />
+                    {nameSuggestions.length > 0 && (
+                      <div className="absolute z-20 mt-1 w-full max-h-56 overflow-auto rounded border border-[#30363d] bg-[#161b22] shadow-xl shadow-black/40">
+                        {nameSuggestions.map((stock) => (
+                          <button
+                            key={stock.moomooApiCode}
+                            type="button"
+                            onClick={() => {
+                              setMarketSearch(stock.name);
+                              setMarketSuggestions([]);
+                              setStocks((currentStocks) => {
+                                if (currentStocks.some((item) => item.moomooApiCode === stock.moomooApiCode)) return currentStocks;
+                                return [stock, ...currentStocks];
+                              });
+                              selectStock(stock);
+                            }}
+                            className="w-full px-3 py-2 text-left hover:bg-[#21262d] transition-colors border-b border-[#30363d] last:border-b-0"
+                          >
+                            <div className="text-[10px] font-bold text-[#f0f6fc] truncate">{stock.name}</div>
+                            <div className="text-[9px] font-mono text-[#8b949e]">{stock.code}</div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    onClick={handleMarketSearch}
+                    disabled={isMarketSearching || !marketSearch.trim()}
+                    className="h-8 px-2.5 bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-[#f0f6fc] rounded text-[9px] font-bold uppercase"
+                  >
+                    {isMarketSearching ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                    Search
+                  </Button>
                 </div>
               </div>
               <ScrollArea className="flex-1">
                 <div className="p-2 space-y-1">
-                  {stocks.filter(s => s.code.toLowerCase().includes(marketSearch.toLowerCase()) || s.name?.toLowerCase().includes(marketSearch.toLowerCase()) || s.moomooApiCode.toLowerCase().includes(marketSearch.toLowerCase())).map((stock) => (
+                  {visibleStocks.map((stock) => (
                     <div 
                       key={stock.code} 
-                      onClick={() => {
-                        setActiveSymbol(stock.moomooApiCode);
-                        if (stock.currentPrice) setPrice(stock.currentPrice.toFixed(3));
-                      }}
+                      onClick={() => selectStock(stock)}
                       className={`p-3 border rounded transition-colors cursor-pointer group flex justify-between items-center ${activeSymbol === stock.moomooApiCode ? 'bg-[#161b22] border-[#2ea043]' : 'bg-[#161b22] border-[#30363d] hover:border-[#8b949e]'}`}
                     >
                       <div className="flex flex-col">
@@ -719,6 +862,11 @@ export default function App() {
                       </div>
                     </div>
                   ))}
+                  {visibleStocks.length === 0 && (
+                    <div className="p-6 text-center text-[#8b949e] text-[10px] italic bg-[#161b22]/30 rounded border border-dashed border-[#30363d]">
+                      No matching Bursa stocks found
+                    </div>
+                  )}
                 </div>
               </ScrollArea>
             </TabsContent>

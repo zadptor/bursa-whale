@@ -216,6 +216,35 @@ async function startServer() {
   let portfolio: Record<string, number> = {};
   let positions: any[] = [];
   let stockCache: any[] = [];
+  const bursaFallbackStocks = [
+    { symbol: "1155", code: "1155", moomooApiCode: "MY.1155", name: "MAYBANK", lotSize: 100 },
+    { symbol: "1023", code: "1023", moomooApiCode: "MY.1023", name: "CIMB", lotSize: 100 },
+    { symbol: "1295", code: "1295", moomooApiCode: "MY.1295", name: "PBBANK", lotSize: 100 },
+    { symbol: "1066", code: "1066", moomooApiCode: "MY.1066", name: "RHBBANK", lotSize: 100 },
+    { symbol: "5819", code: "5819", moomooApiCode: "MY.5819", name: "HLBANK", lotSize: 100 },
+    { symbol: "1082", code: "1082", moomooApiCode: "MY.1082", name: "HLFG", lotSize: 100 },
+    { symbol: "5347", code: "5347", moomooApiCode: "MY.5347", name: "TENAGA", lotSize: 100 },
+    { symbol: "6947", code: "6947", moomooApiCode: "MY.6947", name: "DIGI", lotSize: 100 },
+    { symbol: "6888", code: "6888", moomooApiCode: "MY.6888", name: "AXIATA", lotSize: 100 },
+    { symbol: "6012", code: "6012", moomooApiCode: "MY.6012", name: "MAXIS", lotSize: 100 },
+    { symbol: "6033", code: "6033", moomooApiCode: "MY.6033", name: "PETGAS", lotSize: 100 },
+    { symbol: "5183", code: "5183", moomooApiCode: "MY.5183", name: "PCHEM", lotSize: 100 },
+    { symbol: "5681", code: "5681", moomooApiCode: "MY.5681", name: "PETDAG", lotSize: 100 },
+    { symbol: "8869", code: "8869", moomooApiCode: "MY.8869", name: "PMETAL", lotSize: 100 },
+    { symbol: "1961", code: "1961", moomooApiCode: "MY.1961", name: "IOICORP", lotSize: 100 },
+    { symbol: "2445", code: "2445", moomooApiCode: "MY.2445", name: "KLK", lotSize: 100 },
+    { symbol: "4197", code: "4197", moomooApiCode: "MY.4197", name: "SIME", lotSize: 100 },
+    { symbol: "5285", code: "5285", moomooApiCode: "MY.5285", name: "SIMEPLT", lotSize: 100 },
+    { symbol: "5288", code: "5288", moomooApiCode: "MY.5288", name: "SIMEPROP", lotSize: 100 },
+    { symbol: "4707", code: "4707", moomooApiCode: "MY.4707", name: "NESTLE", lotSize: 100 },
+    { symbol: "4065", code: "4065", moomooApiCode: "MY.4065", name: "PPB", lotSize: 100 },
+    { symbol: "3182", code: "3182", moomooApiCode: "MY.3182", name: "GENTING", lotSize: 100 },
+    { symbol: "4715", code: "4715", moomooApiCode: "MY.4715", name: "GENM", lotSize: 100 },
+    { symbol: "5014", code: "5014", moomooApiCode: "MY.5014", name: "AIRPORT", lotSize: 100 },
+    { symbol: "5168", code: "5168", moomooApiCode: "MY.5168", name: "HARTA", lotSize: 100 },
+    { symbol: "7113", code: "7113", moomooApiCode: "MY.7113", name: "TOPGLOV", lotSize: 100 },
+    { symbol: "5296", code: "5296", moomooApiCode: "MY.5296", name: "MRDIY", lotSize: 100 },
+  ];
 
   const resetLiveData = (lastError: string | null) => {
     moomooApiAccID = null;
@@ -320,6 +349,52 @@ async function startServer() {
       console.warn(`[MooMooApiMarketSync] Snapshot unavailable: ${error.message || String(error)}`);
       return stocks;
     }
+  };
+
+  const searchStocks = async (query: string, searchBy: "name" | "code") => {
+    const normalizedQuery = query.trim().toUpperCase();
+    if (!normalizedQuery) return [];
+
+    const plainCode = normalizedQuery
+      .replace(/^MY\./, "")
+      .replace(/\.MY$/, "");
+    const stocks = mergePositionStocks([...bursaFallbackStocks, ...await getStaticStocks()]);
+    const matches = stocks
+      .filter((stock) => {
+        const code = String(stock.code || "").toUpperCase();
+        const name = String(stock.name || "").toUpperCase();
+        const moomooApiCode = String(stock.moomooApiCode || "").toUpperCase();
+        if (searchBy === "name") {
+          return name.startsWith(normalizedQuery);
+        }
+        return code.includes(plainCode) || moomooApiCode.includes(normalizedQuery);
+      })
+      .slice(0, 50);
+
+    if (matches.length > 0) {
+      return getStockSnapshots(matches);
+    }
+
+    if (searchBy === "name" || !/^[A-Z0-9]{1,12}$/.test(plainCode) || !/\d/.test(plainCode)) {
+      return [];
+    }
+
+    const moomooApiCode = toMooMooApiCode(plainCode);
+    try {
+      const payload = await runPythonJson(marketSyncScript, ["snapshot", moomooApiCode]);
+      const snapshot = (payload.data || []).filter((stock: any) => stock.moomooApiCode);
+      if (snapshot.length > 0) return snapshot;
+    } catch (error: any) {
+      console.warn(`[MooMooApiMarketSync] Search snapshot unavailable: ${error.message || String(error)}`);
+    }
+
+    return [{
+      symbol: plainCode,
+      code: plainCode,
+      moomooApiCode,
+      name: moomooApiCode,
+      lotSize: 100,
+    }];
   };
 
   const mergePositionStocks = (stocks: any[]) => {
@@ -525,6 +600,30 @@ async function startServer() {
       res.json(mergedStocks);
     } catch (error: any) {
       res.status(503).json({ error: error.message || "Unable to retrieve Bursa stocks from MooMoo API" });
+    }
+  });
+
+  app.get("/api/stocks/search", async (req, res) => {
+    try {
+      if (!moomooApi.connected) {
+        resetLiveData(`MooMoo API is not reachable at ${MOOMOO_API_HOST}:${MOOMOO_API_PORT}`);
+        return res.status(503).json({ error: moomooApiSyncStatus.lastError });
+      }
+
+      const query = String(req.query.q || "");
+      const searchBy = req.query.by === "code" ? "code" : "name";
+      if (!query.trim()) {
+        return res.status(400).json({ error: "Missing search query" });
+      }
+
+      const results = await searchStocks(query, searchBy);
+      if (results.length === 0) {
+        return res.status(404).json({ error: `No active Bursa stock found for "${query}"` });
+      }
+
+      res.json(results);
+    } catch (error: any) {
+      res.status(503).json({ error: error.message || "Unable to search Bursa stocks from MooMoo API" });
     }
   });
 
