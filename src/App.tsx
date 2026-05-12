@@ -94,6 +94,7 @@ export default function App() {
   const [activeSymbol, setActiveSymbol] = useState("");
 
   const [activeTimeframe, setActiveTimeframe] = useState("D");
+  const [chartSource, setChartSource] = useState<"yahoo" | "moomoo">("yahoo");
   const [showRSI, setShowRSI] = useState(true);
   const [chartData, setChartData] = useState<MarketData[]>([]);
   const [lastChartUpdate, setLastChartUpdate] = useState<MarketData | undefined>(undefined);
@@ -409,14 +410,14 @@ export default function App() {
 
     const fetchHistory = async () => {
       try {
-        const response = await fetch(`/api/history?symbol=${encodeURIComponent(activeSymbol)}&timeframe=${encodeURIComponent(activeTimeframe)}`);
+        const response = await fetch(`/api/history?symbol=${encodeURIComponent(activeSymbol)}&timeframe=${encodeURIComponent(activeTimeframe)}&source=${chartSource}`);
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || "History request failed");
         const candles = payload.data || [];
         setChartData(candles);
         setLastChartUpdate(undefined);
         const currentPrice = candles[candles.length - 1]?.close || selectedStock?.currentPrice;
-        if (currentPrice) setPrice(currentPrice.toFixed(3));
+        if (chartSource === "moomoo" && currentPrice) setPrice(currentPrice.toFixed(3));
       } catch (error: any) {
         setChartData([]);
         setLastChartUpdate(undefined);
@@ -425,7 +426,13 @@ export default function App() {
     };
 
     fetchHistory();
-  }, [activeTimeframe, activeSymbol, selectedStock?.currentPrice, connectionStatus.connected]);
+  }, [activeTimeframe, activeSymbol, chartSource, selectedStock?.currentPrice, connectionStatus.connected]);
+
+  useEffect(() => {
+    if (chartSource === "moomoo" && activeTimeframe !== "D") {
+      setActiveTimeframe("D");
+    }
+  }, [activeTimeframe, chartSource]);
 
   useEffect(() => {
     if (!connectionStatus.connected || !activeSymbol) return;
@@ -449,6 +456,7 @@ export default function App() {
       const data = JSON.parse(event.data);
       if (data.type === "QUOTE" && data.symbol === activeSymbol) {
         setPrice(data.price.toFixed(3));
+        if (chartSource !== "moomoo") return;
         
         // Real-time chart update: update the last bar with incoming feed
         setChartData(prev => {
@@ -484,7 +492,7 @@ export default function App() {
     return () => {
       eventSource.close();
     };
-  }, [activeSymbol, connectionStatus.connected]);
+  }, [activeSymbol, chartSource, connectionStatus.connected]);
 
   useEffect(() => {
     if (view !== "trading" || !connectionStatus.connected) return;
@@ -892,16 +900,46 @@ export default function App() {
                 {priceChange >= 0 ? "+" : ""}{priceChange.toFixed(3)} ({priceChangePercent.toFixed(2)}%)
               </Badge>
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 border border-[#30363d] bg-[#161b22] px-2 py-1 rounded">
+                <label className="flex items-center gap-1.5 text-[10px] font-bold text-[#8b949e] cursor-pointer">
+                  <input
+                    type="radio"
+                    name="chart-source"
+                    value="yahoo"
+                    checked={chartSource === "yahoo"}
+                    onChange={() => setChartSource("yahoo")}
+                    className="accent-[#2ea043]"
+                  />
+                  Yahoo Chart
+                </label>
+                <label className="flex items-center gap-1.5 text-[10px] font-bold text-[#8b949e] cursor-pointer">
+                  <input
+                    type="radio"
+                    name="chart-source"
+                    value="moomoo"
+                    checked={chartSource === "moomoo"}
+                    onChange={() => {
+                      setChartSource("moomoo");
+                      setActiveTimeframe("D");
+                    }}
+                    className="accent-[#2ea043]"
+                  />
+                  MooMoo Daily
+                </label>
+              </div>
+              <div className="flex gap-1.5">
               {['1m', '5m', '15m', '1h', 'D', 'W', 'M', 'Y'].map((tf) => (
                 <button 
                   key={tf}
                   onClick={() => setActiveTimeframe(tf)}
-                  className={`px-3 py-1 bg-[#21262d] border border-[#30363d] rounded text-[10px] font-bold hover:bg-[#30363d] transition-colors ${tf === activeTimeframe ? 'text-[#2ea043] border-[#2ea043] bg-[#161b22]' : 'text-[#8b949e]'}`}
+                  disabled={chartSource === "moomoo" && tf !== "D"}
+                  className={`px-3 py-1 bg-[#21262d] border border-[#30363d] rounded text-[10px] font-bold hover:bg-[#30363d] transition-colors disabled:cursor-not-allowed disabled:opacity-30 ${tf === activeTimeframe ? 'text-[#2ea043] border-[#2ea043] bg-[#161b22]' : 'text-[#8b949e]'}`}
                 >
                   {tf}
                 </button>
               ))}
+              </div>
             </div>
           </div>
 

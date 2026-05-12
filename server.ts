@@ -500,6 +500,86 @@ async function startServer() {
     };
   };
 
+  const toYahooBursaSymbol = (symbol: string) => {
+    const plainCode = toMooMooApiCode(symbol).split(".")[1] || "";
+    return `${plainCode}.KL`;
+  };
+
+  const getYahooHistoryOptions = (timeframe: string) => {
+    const options: Record<string, { interval: string; range: string }> = {
+      "1m": { interval: "1m", range: "7d" },
+      "5m": { interval: "5m", range: "60d" },
+      "15m": { interval: "15m", range: "60d" },
+      "1h": { interval: "60m", range: "730d" },
+      "D": { interval: "1d", range: "5y" },
+      "W": { interval: "1wk", range: "10y" },
+      "M": { interval: "1mo", range: "20y" },
+      "Y": { interval: "3mo", range: "max" },
+    };
+    return options[timeframe] || options.D;
+  };
+
+  const getYahooHistory = async (symbol: string, timeframe: string) => {
+    const yahooSymbol = toYahooBursaSymbol(symbol);
+    const { interval, range } = getYahooHistoryOptions(timeframe);
+    const url = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}`);
+    url.searchParams.set("interval", interval);
+    url.searchParams.set("range", range);
+    url.searchParams.set("includePrePost", "false");
+    url.searchParams.set("events", "history");
+
+    const response = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 BursaWhale/1.0",
+        "Accept": "application/json",
+      },
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload?.chart?.error?.description || "Yahoo chart request failed");
+    }
+
+    const result = payload?.chart?.result?.[0];
+    const error = payload?.chart?.error;
+    if (error) {
+      throw new Error(error.description || "Yahoo chart request failed");
+    }
+
+    const timestamps: number[] = result?.timestamp || [];
+    const quote = result?.indicators?.quote?.[0] || {};
+    const candles = timestamps
+      .map((timestamp, index) => {
+        const open = Number(quote.open?.[index]);
+        const high = Number(quote.high?.[index]);
+        const low = Number(quote.low?.[index]);
+        const close = Number(quote.close?.[index]);
+        if (![open, high, low, close].every(Number.isFinite)) return null;
+        return {
+          time: ["D", "W", "M", "Y"].includes(timeframe)
+            ? new Date(timestamp * 1000).toISOString().slice(0, 10)
+            : timestamp,
+          open,
+          high,
+          low,
+          close,
+          volume: Number(quote.volume?.[index]) || 0,
+        };
+      })
+      .filter(Boolean);
+
+    if (candles.length === 0) {
+      throw new Error(`Yahoo chart data unavailable for ${yahooSymbol}`);
+    }
+
+    return {
+      code: symbol,
+      yahooSymbol,
+      timeframe,
+      source: "yahoo",
+      data: candles,
+    };
+  };
+
   const syncMooMooApiAccount = async () => {
     if (isSyncingMooMooApiAccount) return;
     if (!moomooApi.connected) {
@@ -703,9 +783,17 @@ async function startServer() {
       }
       const symbol = toMooMooApiCode(String(req.query.symbol || ""));
       const timeframe = String(req.query.timeframe || "D");
+      const source = req.query.source === "moomoo" ? "moomoo" : "yahoo";
       if (!symbol) {
         return res.status(400).json({ error: "Missing symbol" });
       }
+
+      if (source === "yahoo") {
+        const payload = await getYahooHistory(symbol, timeframe);
+        res.json(payload);
+        return;
+      }
+
       try {
         const payload = await runPythonJson(marketSyncScript, ["history", symbol, "--timeframe", timeframe]);
         if (!Array.isArray(payload.data) || payload.data.length === 0) {
