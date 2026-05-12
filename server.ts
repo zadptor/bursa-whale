@@ -216,35 +216,7 @@ async function startServer() {
   let portfolio: Record<string, number> = {};
   let positions: any[] = [];
   let stockCache: any[] = [];
-  const bursaFallbackStocks = [
-    { symbol: "1155", code: "1155", moomooApiCode: "MY.1155", name: "MAYBANK", lotSize: 100 },
-    { symbol: "1023", code: "1023", moomooApiCode: "MY.1023", name: "CIMB", lotSize: 100 },
-    { symbol: "1295", code: "1295", moomooApiCode: "MY.1295", name: "PBBANK", lotSize: 100 },
-    { symbol: "1066", code: "1066", moomooApiCode: "MY.1066", name: "RHBBANK", lotSize: 100 },
-    { symbol: "5819", code: "5819", moomooApiCode: "MY.5819", name: "HLBANK", lotSize: 100 },
-    { symbol: "1082", code: "1082", moomooApiCode: "MY.1082", name: "HLFG", lotSize: 100 },
-    { symbol: "5347", code: "5347", moomooApiCode: "MY.5347", name: "TENAGA", lotSize: 100 },
-    { symbol: "6947", code: "6947", moomooApiCode: "MY.6947", name: "DIGI", lotSize: 100 },
-    { symbol: "6888", code: "6888", moomooApiCode: "MY.6888", name: "AXIATA", lotSize: 100 },
-    { symbol: "6012", code: "6012", moomooApiCode: "MY.6012", name: "MAXIS", lotSize: 100 },
-    { symbol: "6033", code: "6033", moomooApiCode: "MY.6033", name: "PETGAS", lotSize: 100 },
-    { symbol: "5183", code: "5183", moomooApiCode: "MY.5183", name: "PCHEM", lotSize: 100 },
-    { symbol: "5681", code: "5681", moomooApiCode: "MY.5681", name: "PETDAG", lotSize: 100 },
-    { symbol: "8869", code: "8869", moomooApiCode: "MY.8869", name: "PMETAL", lotSize: 100 },
-    { symbol: "1961", code: "1961", moomooApiCode: "MY.1961", name: "IOICORP", lotSize: 100 },
-    { symbol: "2445", code: "2445", moomooApiCode: "MY.2445", name: "KLK", lotSize: 100 },
-    { symbol: "4197", code: "4197", moomooApiCode: "MY.4197", name: "SIME", lotSize: 100 },
-    { symbol: "5285", code: "5285", moomooApiCode: "MY.5285", name: "SIMEPLT", lotSize: 100 },
-    { symbol: "5288", code: "5288", moomooApiCode: "MY.5288", name: "SIMEPROP", lotSize: 100 },
-    { symbol: "4707", code: "4707", moomooApiCode: "MY.4707", name: "NESTLE", lotSize: 100 },
-    { symbol: "4065", code: "4065", moomooApiCode: "MY.4065", name: "PPB", lotSize: 100 },
-    { symbol: "3182", code: "3182", moomooApiCode: "MY.3182", name: "GENTING", lotSize: 100 },
-    { symbol: "4715", code: "4715", moomooApiCode: "MY.4715", name: "GENM", lotSize: 100 },
-    { symbol: "5014", code: "5014", moomooApiCode: "MY.5014", name: "AIRPORT", lotSize: 100 },
-    { symbol: "5168", code: "5168", moomooApiCode: "MY.5168", name: "HARTA", lotSize: 100 },
-    { symbol: "7113", code: "7113", moomooApiCode: "MY.7113", name: "TOPGLOV", lotSize: 100 },
-    { symbol: "5296", code: "5296", moomooApiCode: "MY.5296", name: "MRDIY", lotSize: 100 },
-  ];
+  const bursaSearchCache = new Map<string, { expiresAt: number; stocks: any[] }>();
 
   const resetLiveData = (lastError: string | null) => {
     moomooApiAccID = null;
@@ -276,6 +248,16 @@ async function startServer() {
     if (value.endsWith(".MY")) return `MY.${value.slice(0, -3)}`;
     if (!value.includes(".")) return `MY.${value}`;
     return value;
+  };
+
+  const normalizeStockSearchText = (value: string) => {
+    return value
+      .toUpperCase()
+      .replace(/\bBERHAD\b/g, "")
+      .replace(/\bBHD\b/g, "")
+      .replace(/[^A-Z0-9]+/g, " ")
+      .trim()
+      .replace(/\s+/g, " ");
   };
 
   const runPythonJson = (script: string, args: string[] = []) => {
@@ -354,6 +336,64 @@ async function startServer() {
     }
   };
 
+  const searchYahooBursaStocks = async (query: string) => {
+    const cacheKey = query.trim().toUpperCase();
+    const cached = bursaSearchCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.stocks;
+
+    const queryVariants = Array.from(new Set([
+      query.trim(),
+      normalizeStockSearchText(query),
+    ].filter(Boolean)));
+    const seen = new Set<string>();
+    const stocks: any[] = [];
+
+    for (const queryVariant of queryVariants) {
+      const url = new URL("https://query1.finance.yahoo.com/v1/finance/search");
+      url.searchParams.set("q", queryVariant);
+      url.searchParams.set("quotesCount", "20");
+      url.searchParams.set("newsCount", "0");
+      url.searchParams.set("lang", "en-US");
+      url.searchParams.set("region", "MY");
+
+      const response = await fetch(url, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 BursaWhale/1.0",
+          "Accept": "application/json",
+        },
+      });
+      if (!response.ok) {
+        throw new Error(`Bursa directory lookup failed (${response.status})`);
+      }
+
+      const payload = await response.json();
+      (payload.quotes || [])
+        .filter((quote: any) => quote.quoteType === "EQUITY" && quote.exchange === "KLS" && String(quote.symbol || "").endsWith(".KL"))
+        .forEach((quote: any) => {
+          const code = String(quote.symbol).replace(/\.KL$/, "");
+          const moomooApiCode = toMooMooApiCode(code);
+          if (seen.has(moomooApiCode)) return;
+          seen.add(moomooApiCode);
+          stocks.push({
+            symbol: code,
+            code,
+            moomooApiCode,
+            name: String(quote.shortname || quote.longname || code).toUpperCase(),
+            aliases: [quote.longname, quote.shortname].filter(Boolean),
+            lotSize: 100,
+          });
+        });
+
+      if (stocks.length > 0) break;
+    }
+
+    bursaSearchCache.set(cacheKey, {
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      stocks,
+    });
+    return stocks;
+  };
+
   const searchStocks = async (query: string, searchBy: "name" | "code") => {
     const normalizedQuery = query.trim().toUpperCase();
     if (!normalizedQuery) return [];
@@ -361,14 +401,18 @@ async function startServer() {
     const plainCode = normalizedQuery
       .replace(/^MY\./, "")
       .replace(/\.MY$/, "");
-    const stocks = mergePositionStocks([...bursaFallbackStocks, ...await getStaticStocks()]);
+    const stocks = mergePositionStocks([...await searchYahooBursaStocks(query), ...await getStaticStocks()]);
     const matches = stocks
       .filter((stock) => {
         const code = String(stock.code || "").toUpperCase();
-        const name = String(stock.name || "").toUpperCase();
+        const normalizedNameQuery = normalizeStockSearchText(normalizedQuery);
+        const searchableNames = [
+          String(stock.name || ""),
+          ...((stock.aliases || []) as string[]),
+        ].map(normalizeStockSearchText);
         const moomooApiCode = String(stock.moomooApiCode || "").toUpperCase();
         if (searchBy === "name") {
-          return name.startsWith(normalizedQuery);
+          return searchableNames.some((name) => name.startsWith(normalizedNameQuery) || normalizedNameQuery.startsWith(name));
         }
         return code.includes(plainCode) || moomooApiCode.includes(normalizedQuery);
       })
