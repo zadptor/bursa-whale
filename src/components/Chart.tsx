@@ -150,6 +150,9 @@ export const Chart = (props: ChartProps) => {
     if (!seriesRef.current || !rsiSeriesRef.current || !volumeSeriesRef.current) return;
 
     seriesRef.current.setData(data as any);
+    if (data.length > 0) {
+      chartRef.current?.timeScale().fitContent();
+    }
     
     const volumeData = data.map(d => ({
       time: d.time,

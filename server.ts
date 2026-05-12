@@ -269,11 +269,13 @@ async function startServer() {
   };
 
   const toMooMooApiCode = (symbol: string) => {
-    if (!symbol) return "";
-    if (symbol.startsWith("MY.")) return symbol;
-    if (symbol.endsWith(".MY")) return `MY.${symbol.slice(0, -3)}`;
-    if (!symbol.includes(".")) return `MY.${symbol}`;
-    return symbol;
+    const value = String(symbol || "").trim().toUpperCase();
+    if (!value) return "";
+    if (value.startsWith("MY.MY.")) return value.replace(/^(MY\.)+/, "MY.");
+    if (value.startsWith("MY.")) return value;
+    if (value.endsWith(".MY")) return `MY.${value.slice(0, -3)}`;
+    if (!value.includes(".")) return `MY.${value}`;
+    return value;
   };
 
   const runPythonJson = (script: string, args: string[] = []) => {
@@ -317,12 +319,13 @@ async function startServer() {
         if (data.s2c && data.s2c.staticInfoList) {
           const stocks = data.s2c.staticInfoList
             .map((s: any) => {
-              const code = String(s.basic?.security?.code || "");
+              const moomooApiCode = toMooMooApiCode(String(s.basic?.security?.code || ""));
+              const code = moomooApiCode.split(".")[1] || "";
               const name = String(s.basic?.name || code);
               return {
                 symbol: code,
                 code,
-                moomooApiCode: `MY.${code}`,
+                moomooApiCode,
                 name,
               };
             })
@@ -414,21 +417,41 @@ async function startServer() {
     return Array.from(byCode.values());
   };
 
-  const currentPriceFallbackHistory = (symbol: string) => {
+  const mergeStockCache = (stocks: any[]) => {
+    const byCode = new Map(stockCache.map((stock) => [stock.moomooApiCode, stock]));
+    stocks.forEach((stock) => {
+      if (stock.moomooApiCode) {
+        byCode.set(stock.moomooApiCode, {
+          ...(byCode.get(stock.moomooApiCode) || {}),
+          ...stock,
+        });
+      }
+    });
+    stockCache = Array.from(byCode.values());
+  };
+
+  const currentPriceFallbackHistory = (symbol: string, timeframe = "D") => {
     const position = positions.find((item) => item.symbol === symbol);
-    if (!position?.currentPrice) return null;
-    const today = new Date().toISOString().slice(0, 10);
+    const cachedStock = stockCache.find((item) => item.moomooApiCode === symbol);
+    const currentPrice = position?.currentPrice || cachedStock?.currentPrice;
+    if (!currentPrice) return null;
+    const time = ["D", "W", "M", "Y"].includes(timeframe)
+      ? new Date().toISOString().slice(0, 10)
+      : Math.floor(Date.now() / 1000);
+    const open = cachedStock?.open || currentPrice;
+    const high = cachedStock?.high || currentPrice;
+    const low = cachedStock?.low || currentPrice;
     return {
       code: symbol,
-      timeframe: "D",
-      source: "account-position",
+      timeframe,
+      source: position ? "account-position" : "quote-snapshot",
       data: [{
-        time: today,
-        open: position.currentPrice,
-        high: position.currentPrice,
-        low: position.currentPrice,
-        close: position.currentPrice,
-        volume: 0,
+        time,
+        open,
+        high,
+        low,
+        close: currentPrice,
+        volume: cachedStock?.volume || 0,
       }],
     };
   };
@@ -621,6 +644,7 @@ async function startServer() {
         return res.status(404).json({ error: `No active Bursa stock found for "${query}"` });
       }
 
+      mergeStockCache(results);
       res.json(results);
     } catch (error: any) {
       res.status(503).json({ error: error.message || "Unable to search Bursa stocks from MooMoo API" });
@@ -640,9 +664,22 @@ async function startServer() {
       }
       try {
         const payload = await runPythonJson(marketSyncScript, ["history", symbol, "--timeframe", timeframe]);
+        if (!Array.isArray(payload.data) || payload.data.length === 0) {
+          const fallback = currentPriceFallbackHistory(symbol, timeframe);
+          if (fallback) {
+            res.json(fallback);
+            return;
+          }
+        }
         res.json(payload);
       } catch (error: any) {
-        const fallback = currentPriceFallbackHistory(symbol);
+        try {
+          const snapshotPayload = await runPythonJson(marketSyncScript, ["snapshot", symbol]);
+          mergeStockCache(snapshotPayload.data || []);
+        } catch (snapshotError: any) {
+          console.warn(`[MooMooApiMarketSync] History fallback snapshot unavailable: ${snapshotError.message || String(snapshotError)}`);
+        }
+        const fallback = currentPriceFallbackHistory(symbol, timeframe);
         if (fallback) {
           res.json(fallback);
           return;

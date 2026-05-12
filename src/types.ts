@@ -4,7 +4,7 @@
  */
 
 export interface MarketData {
-  time: string;
+  time: string | number;
   open: number;
   high: number;
   low: number;

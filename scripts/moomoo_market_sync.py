@@ -1,5 +1,6 @@
 import argparse
 from datetime import date
+from datetime import datetime
 import json
 import os
 import sys
@@ -30,6 +31,8 @@ KTYPE_MAP = {
     "M": KLType.K_MON,
     "Y": KLType.K_YEAR,
 }
+
+DAILY_TIMEFRAMES = {"D", "W", "M", "Y"}
 
 
 def get_value(row, key, default=None):
@@ -63,9 +66,11 @@ def open_quote_context():
 
 
 def normalize_code(code):
-    value = str(code).strip()
+    value = str(code).strip().upper()
     if not value:
         raise ValueError("Missing stock code")
+    while value.startswith("MY.MY."):
+        value = value[3:]
     if value.startswith("MY."):
         return value
     if value.endswith(".MY"):
@@ -116,7 +121,7 @@ def history(code, timeframe):
         page_req_key = None
         history_range = (
             {"start": "1900-01-01", "end": date.today().isoformat()}
-            if timeframe in ("D", "W", "M", "Y")
+            if timeframe in DAILY_TIMEFRAMES
             else {}
         )
         while True:
@@ -134,8 +139,13 @@ def history(code, timeframe):
                 for index in range(len(data)):
                     row = data.iloc[index]
                     time_key = str(get_value(row, "time_key", ""))
+                    time_value = (
+                        time_key[:10]
+                        if timeframe in DAILY_TIMEFRAMES
+                        else int(datetime.strptime(time_key, "%Y-%m-%d %H:%M:%S").timestamp())
+                    )
                     records.append({
-                        "time": time_key[:10] if timeframe in ("D", "W", "M", "Y") else time_key,
+                        "time": time_value,
                         "open": to_float(get_value(row, "open", 0)),
                         "high": to_float(get_value(row, "high", 0)),
                         "low": to_float(get_value(row, "low", 0)),
